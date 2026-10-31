@@ -1,4 +1,4 @@
-1	zh	x-vnd.LocalSend	3931416296
+1	zh	x-vnd.LocalSend	1682482086
 %d device on network	LocalSend		%d device on network
 Received: 	LocalSend		已接收: 
 Send	LocalSend		Send
@@ -79,7 +79,7 @@ Board visible to:	LocalSend		公告板可见范围:
 Send file…	LocalSend		发送文件…
 OK	LocalSend		OK
 Auto-accept from favorites	LocalSend		自动接收收藏
-Auto-download from favorites' boards	LocalSend		自动下载收藏的公告板
+Auto-download from favorites and priority contacts	LocalSend		自动下载收藏和优先联系人的公告板
 Receiving	LocalSend		Receiving
 Tools	LocalSend		Tools
 Remove from board	LocalSend		从公告板移除

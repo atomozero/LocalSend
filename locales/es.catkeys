@@ -1,4 +1,4 @@
-1	es	x-vnd.LocalSend	3931416296
+1	es	x-vnd.LocalSend	1682482086
 %d device on network	LocalSend		%d dispositivo en la red
 Received: 	LocalSend		Recibido: 
 Send	LocalSend		Enviar
@@ -79,7 +79,7 @@ Board visible to:	LocalSend		Tablón visible para:
 Send file…	LocalSend		Enviar archivo…
 OK	LocalSend		OK
 Auto-accept from favorites	LocalSend		Aceptar automáticamente de favoritos
-Auto-download from favorites' boards	LocalSend		Descargar automáticamente del tablón de favoritos
+Auto-download from favorites and priority contacts	LocalSend		Descargar automáticamente de favoritos y contactos prioritarios
 Receiving	LocalSend		Recepción
 Tools	LocalSend		Herramientas
 Remove from board	LocalSend		Quitar del tablón

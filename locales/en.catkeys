@@ -1,4 +1,4 @@
-1	en	x-vnd.LocalSend	3931416296
+1	en	x-vnd.LocalSend	1682482086
 %d device on network	LocalSend		%d device on network
 Received: 	LocalSend		Received: 
 Send	LocalSend		Send
@@ -38,6 +38,7 @@ Remove	LocalSend		Remove
 These devices can see your board when visibility is set to \"Priority contacts only\".	LocalSend		These devices can see your board when visibility is set to \"Priority contacts only\".
 Remove from priority contacts	LocalSend		Remove from priority contacts
 Clear board	LocalSend		Clear board
+Auto-download from favorites and priority contacts	LocalSend		Auto-download from favorites and priority contacts
 Link active on port %d. Open in browser:	LocalSend		Link active on port %d. Open in browser:
 Cannot create TLS certificate.	LocalSend		Cannot create TLS certificate.
 Add to favorites	LocalSend		Add to favorites
@@ -79,7 +80,6 @@ Board visible to:	LocalSend		Board visible to:
 Send file…	LocalSend		Send file…
 OK	LocalSend		OK
 Auto-accept from favorites	LocalSend		Auto-accept from favorites
-Auto-download from favorites' boards	LocalSend		Auto-download from favorites' boards
 Receiving	LocalSend		Receiving
 Tools	LocalSend		Tools
 Remove from board	LocalSend		Remove from board

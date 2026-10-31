@@ -1,4 +1,4 @@
-1	it	x-vnd.LocalSend	3931416296
+1	it	x-vnd.LocalSend	1682482086
 %d device on network	LocalSend		%d dispositivo in rete
 Received: 	LocalSend		Ricevuto: 
 Send	LocalSend		Invia
@@ -79,7 +79,7 @@ Board visible to:	LocalSend		Bacheca visibile a:
 Send file…	LocalSend		Invia file…
 OK	LocalSend		OK
 Auto-accept from favorites	LocalSend		Accetta automaticamente dai preferiti
-Auto-download from favorites' boards	LocalSend		Scarica automaticamente dalla bacheca dei preferiti
+Auto-download from favorites and priority contacts	LocalSend		Scarica automaticamente da preferiti e contatti prioritari
 Receiving	LocalSend		Ricezione
 Tools	LocalSend		Strumenti
 Remove from board	LocalSend		Rimuovi dalla bacheca

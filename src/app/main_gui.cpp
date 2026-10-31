@@ -1732,7 +1732,8 @@ public:
 			NULL);
 		fAutoAcceptFavBox->SetValue(settings->autoAcceptFavorites
 			? B_CONTROL_ON : B_CONTROL_OFF);
-		fAutoDownloadBoardBox = new BCheckBox(B_TRANSLATE("Auto-download from favorites' boards"),
+		fAutoDownloadBoardBox = new BCheckBox(
+			B_TRANSLATE("Auto-download from favorites and priority contacts"),
 			NULL);
 		fAutoDownloadBoardBox->SetValue(settings->autoDownloadBoard
 			? B_CONTROL_ON : B_CONTROL_OFF);
@@ -2941,6 +2942,11 @@ private:
 	std::map<std::string, RemoteBoard> fRemoteBoards;
 	// Registro dei file gia' scaricati in auto-download.
 	BoardSeen fBoardSeen;
+	// Auto-download in corso, per chiave BoardSeenKey. fBoardSeen viene
+	// scritto solo a trasferimento concluso: senza questo registro un
+	// refetch mentre un file grosso e' ancora in volo ne posterebbe un
+	// secondo download, salvato con suffisso " (2)". Solo UI-thread.
+	std::set<std::string> fBoardInFlight;
 	// Finestra Bacheca, se aperta (invalida quando l'utente la chiude).
 	BMessenger fBoardWinMsgr;
 	// Finestra di gestione contatti prioritari, se aperta.
@@ -3383,6 +3389,15 @@ MainWindow::StartServer(void* sslCtx)
 					dev.deviceType = msg.Has("deviceType")
 						? msg.At("deviceType").AsString()
 						: std::string("unknown");
+					// La rev della bacheca va letta anche qui: AddDevice
+					// confronta il campo con l'ultimo noto, e uno 0
+					// implicito equivale ad annunciare "bacheca svuotata",
+					// cancellando lo snapshot del peer appena scoperto.
+					// Assente = 0 e' corretto: DeviceInfo::ToJson omette
+					// il campo solo a bacheca davvero vuota.
+					dev.boardRev = msg.Has("boardRev")
+						? static_cast<int>(msg.At("boardRev").AsInt(0))
+						: 0;
 					// Riconoscimento Haiku (marcatore "app" o deviceModel).
 					std::string app = msg.Has("app")
 						? msg.At("app").AsString() : std::string();
@@ -3699,6 +3714,14 @@ MainWindow::MessageReceived(BMessage* msg)
 							info.deviceModel.c_str());
 						m.AddString("fingerprint",
 							info.fingerprint.c_str());
+						// Chi costruisce un kMsgPeerHeard DEVE portare la
+						// rev della bacheca: ometterla la fa leggere come
+						// 0 in AddDevice, cioe' "bacheca svuotata". Senza
+						// questa riga la sonda cancellava la bacheca
+						// remota ogni kPeerProbeIntervalSeconds, e
+						// l'annuncio multicast successivo la riportava:
+						// il file in bacheca lampeggiava all'infinito.
+						m.AddInt32("boardRev", info.boardRev);
 						m.AddBool("haiku", info.app == kAppId
 							|| info.deviceModel == "Haiku");
 						if (msgr.IsValid())
@@ -4228,6 +4251,12 @@ MainWindow::MessageReceived(BMessage* msg)
 			rb.host = host ? host : "";
 			rb.fingerprint = fp;
 			rb.rev = rev;
+			// Chiavi dello snapshot precedente: la lista del peer e'
+			// cumulativa e viene rifatta a ogni bump di rev, quindi la
+			// notifica deve scattare solo sui file che prima non c'erano.
+			std::set<std::string> prevKeys;
+			for (const auto& f : rb.files)
+				prevKeys.insert(BoardSeenKey(fp, f.id, f.fileName, f.size));
 			rb.files.clear();
 			for (int32 i = 0; ; i++) {
 				const char* id = nullptr;
@@ -4248,7 +4277,13 @@ MainWindow::MessageReceived(BMessage* msg)
 			}
 			_PushBoardData();
 
-			if (!rb.files.empty()) {
+			int fresh = 0;
+			for (const auto& f : rb.files) {
+				if (prevKeys.count(BoardSeenKey(fp, f.id, f.fileName,
+						f.size)) == 0)
+					fresh++;
+			}
+			if (fresh > 0) {
 				char buf[128];
 				snprintf(buf, sizeof(buf), B_TRANSLATE("%d files on the board"),
 					(int)rb.files.size());
@@ -4259,12 +4294,22 @@ MainWindow::MessageReceived(BMessage* msg)
 				notif.Send();
 			}
 
-			// Auto-download dai preferiti: solo i file non ancora visti.
-			if (fSettings->autoDownloadBoard && fFavorites.Contains(fp)) {
+			// Auto-download dalla cerchia: solo i file non ancora visti.
+			// Preferiti E contatti prioritari: sono due liste distinte ma
+			// entrambe esprimono fiducia nel peer, e la visibilita' della
+			// bacheca ha gia' una modalita' dedicata ai prioritari
+			// (kBoardPriority). Limitare l'auto-download ai soli preferiti
+			// era un'asimmetria: un peer prioritario poteva vedere la
+			// bacheca ma non sincronizzarla.
+			if (fSettings->autoDownloadBoard
+					&& (fFavorites.Contains(fp) || fPriority.Contains(fp))) {
 				for (const auto& rf : rb.files) {
-					if (fBoardSeen.Contains(BoardSeenKey(fp, rf.id,
-							rf.fileName, rf.size)))
+					std::string key = BoardSeenKey(fp, rf.id,
+						rf.fileName, rf.size);
+					if (fBoardSeen.Contains(key)
+							|| fBoardInFlight.count(key) > 0)
 						continue;
+					fBoardInFlight.insert(key);
 					BMessage dl(kMsgBoardDownload);
 					dl.AddString("host", rb.host.c_str());
 					dl.AddString("alias", rb.alias.c_str());
@@ -4378,6 +4423,11 @@ MainWindow::MessageReceived(BMessage* msg)
 			msg->FindString("alias", &alias);
 			msg->FindString("seenkey", &seenKey);
 			msg->FindInt64("size", &size);
+
+			// Esito noto: il file non e' piu' in volo. Anche in caso di
+			// errore, cosi' un annuncio successivo puo' ritentare.
+			if (seenKey)
+				fBoardInFlight.erase(seenKey);
 
 			if (ok && name) {
 				if (seenKey)

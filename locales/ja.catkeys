@@ -1,4 +1,4 @@
-1	ja	x-vnd.LocalSend	3931416296
+1	ja	x-vnd.LocalSend	1682482086
 %d device on network	LocalSend		%d device on network
 Received: 	LocalSend		受信: 
 Send	LocalSend		Send
@@ -79,7 +79,7 @@ Board visible to:	LocalSend		掲示板の公開先:
 Send file…	LocalSend		ファイルを送信…
 OK	LocalSend		OK
 Auto-accept from favorites	LocalSend		お気に入りから自動受信
-Auto-download from favorites' boards	LocalSend		お気に入りの掲示板から自動ダウンロード
+Auto-download from favorites and priority contacts	LocalSend		お気に入りと優先連絡先から自動ダウンロード
 Receiving	LocalSend		Receiving
 Tools	LocalSend		Tools
 Remove from board	LocalSend		掲示板から削除
