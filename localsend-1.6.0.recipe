@@ -17,7 +17,7 @@ COPYRIGHT="2026 atomozero"
 LICENSE="MIT"
 REVISION="1"
 SOURCE_URI="https://github.com/atomozero/LocalSend/archive/refs/tags/v$portVersion.tar.gz"
-CHECKSUM_SHA256=""
+CHECKSUM_SHA256="487aebe6d8742d23421179e0d571ded4411eb24ebdccf87a8bd30fddddcaeef0"
 SOURCE_DIR="LocalSend-$portVersion"
 
 ARCHITECTURES="x86_64"
