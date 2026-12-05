@@ -123,6 +123,23 @@ DaysFromCivil(long long y, unsigned m, unsigned d)
 
 
 bool
+MessageOf(const std::vector<FileMetadata>& files, std::string* text)
+{
+	if (files.size() != 1)
+		return false;
+	const FileMetadata& f = files.front();
+	if (f.fileType != "text" && f.fileType.rfind("text/", 0) != 0)
+		return false;
+	if (f.size > kMaxMessageBytes || f.preview.empty()
+			|| static_cast<long long>(f.preview.size()) > kMaxMessageBytes)
+		return false;
+	if (text != nullptr)
+		*text = f.preview;
+	return true;
+}
+
+
+bool
 ParseIso8601(const std::string& text, long long* outEpoch)
 {
 	int year, month, day, hour, minute, second;

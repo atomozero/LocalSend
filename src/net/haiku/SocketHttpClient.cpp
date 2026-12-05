@@ -1,16 +1,21 @@
 #include "net/haiku/SocketHttpClient.h"
 
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
 #include <cctype>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <mutex>
 #include <stdexcept>
 
 namespace LocalSend {
@@ -44,8 +49,44 @@ typedef std::function<bool(const char*, size_t)> BodySink;
 
 namespace {
 
+// connect() con timeout: socket non bloccante + poll, poi di nuovo
+// bloccante con timeout di lettura/scrittura. Senza, un host spento della
+// LAN tiene il connect fermo per secondi (ARP senza risposta).
+bool
+ConnectWithTimeout(int fd, const sockaddr* addr, socklen_t len, int timeoutMs)
+{
+	int flags = fcntl(fd, F_GETFL, 0);
+	if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
+		return false;
+	int rc = connect(fd, addr, len);
+	if (rc != 0) {
+		if (errno != EINPROGRESS)
+			return false;
+		pollfd pfd{};
+		pfd.fd = fd;
+		pfd.events = POLLOUT;
+		if (poll(&pfd, 1, timeoutMs) != 1)
+			return false;
+		int err = 0;
+		socklen_t errLen = sizeof(err);
+		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &errLen) != 0
+				|| err != 0)
+			return false;
+	}
+	if (fcntl(fd, F_SETFL, flags) < 0)
+		return false;
+	timeval tv{};
+	tv.tv_sec = timeoutMs / 1000;
+	tv.tv_usec = (timeoutMs % 1000) * 1000;
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+	return true;
+}
+
+
+// timeoutMs = 0: connect e I/O bloccanti senza limite.
 int
-ConnectTo(const std::string& host, int port)
+ConnectTo(const std::string& host, int port, int timeoutMs)
 {
 	addrinfo hints{};
 	hints.ai_family = AF_UNSPEC;
@@ -63,7 +104,10 @@ ConnectTo(const std::string& host, int port)
 		fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
 		if (fd < 0)
 			continue;
-		if (connect(fd, p->ai_addr, p->ai_addrlen) == 0)
+		bool ok = timeoutMs > 0
+			? ConnectWithTimeout(fd, p->ai_addr, p->ai_addrlen, timeoutMs)
+			: connect(fd, p->ai_addr, p->ai_addrlen) == 0;
+		if (ok)
 			break;
 		close(fd);
 		fd = -1;
@@ -263,6 +307,40 @@ SocketHttpClient::~SocketHttpClient()
 }
 
 
+namespace {
+
+// Identita' client di processo (SetClientIdentity).
+std::mutex sIdentityMtx;
+X509* sClientCert = nullptr;
+EVP_PKEY* sClientKey = nullptr;
+
+} // namespace
+
+
+void
+SocketHttpClient::SetClientIdentity(void* serverSslCtx)
+{
+	SSL_CTX* server = static_cast<SSL_CTX*>(serverSslCtx);
+	X509* cert = server ? SSL_CTX_get0_certificate(server) : nullptr;
+	EVP_PKEY* key = server ? SSL_CTX_get0_privatekey(server) : nullptr;
+	std::lock_guard<std::mutex> lock(sIdentityMtx);
+	if (sClientCert)
+		X509_free(sClientCert);
+	if (sClientKey)
+		EVP_PKEY_free(sClientKey);
+	sClientCert = nullptr;
+	sClientKey = nullptr;
+	if (cert && key && X509_up_ref(cert) == 1) {
+		if (EVP_PKEY_up_ref(key) == 1) {
+			sClientCert = cert;
+			sClientKey = key;
+		} else {
+			X509_free(cert);
+		}
+	}
+}
+
+
 void
 SocketHttpClient::EnableTls()
 {
@@ -275,6 +353,16 @@ SocketHttpClient::EnableTls()
 	}
 	// Accetta certificati self-signed (come da protocollo LocalSend).
 	SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, nullptr);
+	// mTLS: presentiamo il nostro certificato. I server che non lo chiedono
+	// (vecchie versioni, la nostra) lo ignorano.
+	{
+		std::lock_guard<std::mutex> lock(sIdentityMtx);
+		if (sClientCert && sClientKey
+				&& (SSL_CTX_use_certificate(ctx, sClientCert) != 1
+					|| SSL_CTX_use_PrivateKey(ctx, sClientKey) != 1)) {
+			fprintf(stderr, "TLS client: certificato client non usabile\n");
+		}
+	}
 	fSslCtx = ctx;
 }
 
@@ -311,7 +399,7 @@ SocketHttpClient::_Get(const std::string& host, int port,
 	const std::string& path, const BodySink* sink)
 {
 	HttpResponse fail;
-	int fd = ConnectTo(host, port);
+	int fd = ConnectTo(host, port, fTimeoutMs);
 	if (fd < 0)
 		return fail;
 
@@ -384,7 +472,7 @@ SocketHttpClient::Post(const std::string& host, int port,
 	const std::string& body)
 {
 	HttpResponse fail;
-	int fd = ConnectTo(host, port);
+	int fd = ConnectTo(host, port, fTimeoutMs);
 	if (fd < 0)
 		return fail;
 
@@ -465,7 +553,7 @@ SocketHttpClient::PostFile(const std::string& host, int port,
 		return fail;
 	}
 
-	int fd = ConnectTo(host, port);
+	int fd = ConnectTo(host, port, fTimeoutMs);
 	if (fd < 0) {
 		fclose(f);
 		return fail;

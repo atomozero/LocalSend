@@ -55,6 +55,16 @@ struct FileMetadata {
 	static FileMetadata FromJson(const JsonValue& v);
 };
 
+// Messaggi di testo (come l'app ufficiale): un prepare-upload con un solo
+// file di tipo "text" o "text/*", di al massimo kMaxMessageBytes, con il
+// testo gia' nel campo "preview". Non c'e' niente da trasferire: chi
+// riceve mostra il testo e risponde 204. Testi piu' lunghi viaggiano come
+// file normali (senza preview).
+constexpr long long kMaxMessageBytes = 16 * 1024;
+
+// Se 'files' e' un messaggio, mette il testo in 'text' e ritorna true.
+bool MessageOf(const std::vector<FileMetadata>& files, std::string* text);
+
 // Converte una data ISO 8601 dei metadati ("2021-01-01T12:34:56Z",
 // anche con frazioni di secondo o fuso "+01:00"; senza fuso vale UTC) in
 // secondi dall'epoch. false se il formato non e' riconosciuto. Pura, senza

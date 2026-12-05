@@ -102,6 +102,15 @@ std::string UrlDecode(const std::string& s);
 // Spezza una query string ("a=1&b=2", senza il '?') in coppie decodificate.
 std::map<std::string, std::string> ParseQuery(const std::string& queryString);
 
+// Testo sicuro dentro HTML (contenuto o valore di attributo): & < > " '.
+std::string HtmlEscape(const std::string& text);
+
+// Header "Content-Disposition: attachment" per un nome file arbitrario,
+// CRLF finale incluso. Il nome non puo' iniettare header (niente CR/LF) e
+// arriva intatto ai browser moderni tramite filename* (RFC 6266/5987);
+// filename= porta una versione ASCII di ripiego.
+std::string AttachmentHeader(const std::string& fileName);
+
 // Decide l'accesso al download API (bacheca) come codice HTTP: 0 = ammesso,
 // 401 = PIN richiesto/errato, 403 = rifiutato. L'identita' (gia' autorizzata a
 // monte) e' la via principale; se non lo e', un PIN configurato lo autentica in

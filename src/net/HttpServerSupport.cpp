@@ -4,6 +4,7 @@
 #include "net/IHttpServer.h"
 
 #include <cctype>
+#include <cstring>
 
 namespace LocalSend {
 
@@ -72,6 +73,53 @@ ParseQuery(const std::string& queryString)
 		i = amp + 1;
 	}
 	return out;
+}
+
+
+std::string
+HtmlEscape(const std::string& text)
+{
+	std::string out;
+	out.reserve(text.size());
+	for (char c : text) {
+		switch (c) {
+			case '&': out += "&amp;"; break;
+			case '<': out += "&lt;"; break;
+			case '>': out += "&gt;"; break;
+			case '"': out += "&quot;"; break;
+			case '\'': out += "&#39;"; break;
+			default: out += c;
+		}
+	}
+	return out;
+}
+
+
+std::string
+AttachmentHeader(const std::string& fileName)
+{
+	static const char* hex = "0123456789ABCDEF";
+	std::string ascii;
+	std::string encoded;
+	for (unsigned char c : fileName) {
+		// filename=: solo ASCII stampabile senza " e \, il resto diventa _.
+		if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\')
+			ascii += static_cast<char>(c);
+		else if (c >= 0x80 || c == '"' || c == '\\')
+			ascii += '_';
+		// filename*: attr-char di RFC 5987 in chiaro, tutto il resto %XX.
+		if (std::isalnum(c) || std::strchr("!#$&+-.^_`|~", c) != nullptr) {
+			encoded += static_cast<char>(c);
+		} else {
+			encoded += '%';
+			encoded += hex[c >> 4];
+			encoded += hex[c & 0x0f];
+		}
+	}
+	if (ascii.empty())
+		ascii = "file";
+	return "Content-Disposition: attachment; filename=\"" + ascii
+		+ "\"; filename*=UTF-8''" + encoded + "\r\n";
 }
 
 

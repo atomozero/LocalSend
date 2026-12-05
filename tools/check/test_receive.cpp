@@ -124,9 +124,9 @@ TestSessionAcceptAll()
 
 	// Completamento.
 	CHECK(!s.IsComplete());
-	CHECK(s.MarkReceived("file-1"));
+	CHECK(s.MarkReceived("T2", "file-1"));
 	CHECK(!s.IsComplete());
-	CHECK(s.MarkReceived("file-2"));
+	CHECK(s.MarkReceived("T2", "file-2"));
 	CHECK(s.IsComplete());
 	// Dopo aver ricevuto, niente doppioni.
 	CHECK(!s.ValidateUpload("T2", "file-1", tok1));
@@ -263,6 +263,48 @@ TestUploadStatus()
 
 
 static void
+TestUploadInProgress()
+{
+	std::printf("ReceiveSession: upload paralleli dello stesso file...\n");
+	IncomingPrepareUpload req = ParsePrepareUploadRequest(MakeRequestBody());
+	ReceiveSession s(Counter());
+	PrepareOutcome out = s.Prepare(req);
+	const std::string& tok1 = out.result.fileTokens["file-1"];
+	CHECK(s.UploadStatus("T2", "file-1", tok1) == 0);
+	CHECK(s.BeginUpload("file-1"));
+	// Secondo upload dello stesso file mentre il primo e' in corso.
+	CHECK(s.UploadStatus("T2", "file-1", tok1) == 403);
+	// Fallito: si puo' ritentare.
+	s.AbortUpload("T2", "file-1");
+	CHECK(s.UploadStatus("T2", "file-1", tok1) == 0);
+	CHECK(s.BeginUpload("file-1"));
+	CHECK(s.MarkReceived("T2", "file-1"));
+	CHECK(s.UploadStatus("T2", "file-1", tok1) == 403);
+	// Sessione annullata durante l'upload: MarkReceived lo segnala.
+	const std::string& tok2 = out.result.fileTokens["file-2"];
+	CHECK(s.UploadStatus("T2", "file-2", tok2) == 0);
+	CHECK(s.BeginUpload("file-2"));
+	CHECK(s.Cancel("T2"));
+	CHECK(!s.MarkReceived("T2", "file-2"));
+
+	// Upload rimasto della sessione annullata che finisce dopo che ne e'
+	// partita un'altra con gli stessi fileId: non deve toccare la nuova.
+	PrepareOutcome out2 = s.Prepare(req);
+	CHECK(out2.status == PrepareStatus::Accepted);
+	const std::string& newSession = out2.result.sessionId;
+	CHECK(newSession != "T2");
+	CHECK(!s.MarkReceived("T2", "file-1"));
+	s.AbortUpload("T2", "file-1");
+	const std::string& newTok = out2.result.fileTokens["file-1"];
+	CHECK(s.UploadStatus(newSession, "file-1", newTok) == 0);
+	CHECK(s.BeginUpload("file-1"));
+	s.AbortUpload("T2", "file-1"); // vecchia sessione: nessun effetto
+	CHECK(s.UploadStatus(newSession, "file-1", newTok) == 403);
+	CHECK(s.MarkReceived(newSession, "file-1"));
+}
+
+
+static void
 TestSessionSender()
 {
 	std::printf("ReceiveSession: mittente della sessione...\n");
@@ -299,6 +341,51 @@ TestIso8601()
 
 
 static void
+TestMessageOf()
+{
+	std::printf("MessageOf (messaggi di testo)...\n");
+	FileMetadata m;
+	m.id = "x";
+	m.fileName = "x.txt";
+	m.fileType = "text/plain";
+	m.size = 5;
+	m.preview = "ciao!";
+	std::string text;
+	CHECK(MessageOf({m}, &text) && text == "ciao!");
+	FileMetadata t = m;
+	t.fileType = "text"; // tipo "text" senza sottotipo: anche questo
+	CHECK(MessageOf({t}, nullptr));
+	FileMetadata noPreview = m;
+	noPreview.preview.clear();
+	CHECK(!MessageOf({noPreview}, nullptr)); // .txt normale
+	FileMetadata big = m;
+	big.size = kMaxMessageBytes + 1;
+	CHECK(!MessageOf({big}, nullptr)); // troppo lungo: va come file
+	FileMetadata image = m;
+	image.fileType = "image/png";
+	CHECK(!MessageOf({image}, nullptr));
+	CHECK(!MessageOf({m, m}, nullptr)); // piu' file: non e' un messaggio
+	CHECK(!MessageOf({}, nullptr));
+}
+
+
+static void
+TestHtmlHelpers()
+{
+	std::printf("HtmlEscape / AttachmentHeader...\n");
+	CHECK(HtmlEscape("<a href=\"x\">&'") == "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");
+	CHECK(HtmlEscape("foto.png") == "foto.png");
+	std::string h = AttachmentHeader("a\"b\r\nX: y.txt");
+	CHECK(h.find('\r') == h.size() - 2);  // solo il CRLF finale
+	CHECK(h.find('\n') == h.size() - 1);
+	CHECK(h.find("filename=\"a_bX: y.txt\"") != std::string::npos);
+	CHECK(AttachmentHeader("caff\xC3\xA8.txt").find(
+		"filename*=UTF-8''caff%C3%A8.txt") != std::string::npos);
+	CHECK(AttachmentHeader("").find("filename=\"file\"") != std::string::npos);
+}
+
+
+static void
 TestQueryParsing()
 {
 	std::printf("ParseQuery / UrlDecode...\n");
@@ -331,8 +418,11 @@ main()
 	TestSessionIpBinding();
 	TestDownloadAccess();
 	TestUploadStatus();
+	TestUploadInProgress();
 	TestSessionSender();
 	TestIso8601();
+	TestMessageOf();
+	TestHtmlHelpers();
 	TestQueryParsing();
 
 	if (gFailures == 0) {

@@ -37,6 +37,9 @@ public:
 
 	// Invia i file al ricevente host:port. 'pin' opzionale (vuoto = nessuno).
 	// 'progress' viene chiamato durante l'invio con i byte trasferiti.
+	// Prima del prepare-upload calcola lo sha256 di ogni file che non ce
+	// l'ha (come l'app ufficiale): il ricevente puo' cosi' scartare un file
+	// arrivato corrotto (422).
 	SendReport Send(const std::string& host, int port,
 		const std::vector<FileMetadata>& files,
 		const std::string& pin = "",

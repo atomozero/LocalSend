@@ -19,6 +19,18 @@ public:
 	// protocollo LocalSend).
 	void EnableTls();
 
+	// Certificato client (mTLS) presentato da ogni client TLS creato da qui
+	// in poi: quello dell'identita' del device, preso dal SSL_CTX server di
+	// TlsIdentity. I client ufficiali recenti lo esigono nell'handshake e ne
+	// confrontano lo SHA-256 con il fingerprint dichiarato (register,
+	// prepare-upload). Da chiamare una volta all'avvio.
+	static void SetClientIdentity(void* serverSslCtx);
+
+	// Limita connect e ogni singola lettura/scrittura a 'ms' millisecondi
+	// (0 = nessun limite, il default). Per sondare host che forse non
+	// esistono, es. la scansione della sottorete.
+	void SetTimeout(int ms) { fTimeoutMs = ms; }
+
 	HttpResponse Get(const std::string& host, int port,
 		const std::string& path) override;
 
@@ -42,6 +54,7 @@ private:
 		const std::function<bool(const char*, size_t)>* sink);
 
 	void* fSslCtx; // SSL_CTX*, nullptr se TLS disabilitato
+	int fTimeoutMs = 0;
 };
 
 } // namespace LocalSend

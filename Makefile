@@ -16,6 +16,7 @@ PROTO = \
 
 # Mittente (L0).
 SEND_SRC = $(PROTO) \
+	src/net/TlsContext.cpp \
 	src/net/haiku/SocketHttpClient.cpp \
 	src/client/FileSource.cpp \
 	src/client/UploadSession.cpp \
@@ -51,6 +52,12 @@ GUI_SRC = $(PROTO) \
 	src/app/SettingsPaths.cpp \
 	src/app/DeskbarItem.cpp \
 	src/replicant/DesktopReplicant.cpp \
+	$(GUI_APP_SRC)
+
+# Sorgenti propri della GUI: le stringhe B_TRANSLATE stanno qui e negli header
+# di src/app/gui/ che questi includono.
+GUI_APP_SRC = src/app/gui/MainWindow.cpp \
+	src/app/gui/LocalSendApp.cpp \
 	src/app/main_gui.cpp
 
 ADDON_SRC = src/addon/TrackerAddon.cpp
@@ -117,7 +124,7 @@ install-addon: addon
 
 # --- Localizzazione (Locale Kit) -------------------------------------------
 # La lingua segue le preferenze di sistema. Le stringhe traducibili sono i
-# B_TRANSLATE in src/app/main_gui.cpp; le traduzioni vivono in locales/*.catkeys
+# B_TRANSLATE della GUI (src/app/gui/); le traduzioni vivono in locales/*.catkeys
 # (editabili dai traduttori) e vengono compilate in .catalog installabili.
 CATALOG_SIG   = x-vnd.LocalSend
 CATALOG_LANGS = it ja zh es
@@ -127,8 +134,9 @@ CATALOG_DIR   = data/locale/catalogs/$(CATALOG_SIG)
 # eseguire quando si aggiungono o cambiano stringhe B_TRANSLATE. I traduttori
 # allineano poi i locales/<lang>.catkeys (stesso fingerprint e stesse chiavi).
 catkeys:
-	$(CXX) $(CXXFLAGS) -DB_COLLECTING_CATKEYS -E -P src/app/main_gui.cpp \
-		-o locales/_pre.cpp
+	for f in $(GUI_APP_SRC); do \
+		$(CXX) $(CXXFLAGS) -DB_COLLECTING_CATKEYS -E -P $$f || exit 1; \
+	done > locales/_pre.cpp
 	collectcatkeys -s $(CATALOG_SIG) -l en -o locales/en.catkeys locales/_pre.cpp
 	rm -f locales/_pre.cpp
 

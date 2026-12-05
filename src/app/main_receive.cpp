@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 #include "app/SettingsPaths.h"
@@ -39,8 +40,10 @@ SocketHttpServer* gServer = nullptr;
 void
 OnSignal(int)
 {
+	// Solo Interrupt: Stop aspetta i thread e non e' sicura qui. Il
+	// thread principale, uscito da Run, chiama Stop.
 	if (gServer)
-		gServer->Stop();
+		gServer->Interrupt();
 }
 
 
@@ -141,21 +144,29 @@ main(int argc, char** argv)
 	ReceiveSession session;
 	SocketHttpServer server;
 	gServer = &server;
+	// Il server serve le connessioni in parallelo: sessione e anti-flood
+	// sono protetti da recvMtx (mai preso durante l'arrivo dei byte).
+	// promptMtx serializza le domande sul terminale.
+	std::mutex recvMtx;
+	std::mutex promptMtx;
+	bool promptWaiting = false;
+	time_t rateWindowStart = 0;
+	int rateCount = 0;
 
 	// 1) prepare-upload: verifica PIN, chiedi conferma, genera sessionId+token.
 	server.Route("POST", kApiPrepareUpload,
 		[&](const HttpRequest& req) {
-		// Anti-flood: max 15 prepare-upload ogni 10s -> 429 (server a thread
-		// singolo, lo stato static e' sicuro).
-		static time_t rateWindowStart = 0;
-		static int rateCount = 0;
-		time_t now = time(nullptr);
-		if (now - rateWindowStart >= 10) {
-			rateWindowStart = now;
-			rateCount = 0;
+		// Anti-flood: max 15 prepare-upload ogni 10s -> 429.
+		{
+			std::lock_guard<std::mutex> lock(recvMtx);
+			time_t now = time(nullptr);
+			if (now - rateWindowStart >= 10) {
+				rateWindowStart = now;
+				rateCount = 0;
+			}
+			if (++rateCount > 15)
+				return HttpServerResponse::Empty(429);
 		}
-		if (++rateCount > 15)
-			return HttpServerResponse::Empty(429);
 		// Verifica PIN se richiesto.
 		if (!requiredPin.empty()) {
 			std::string pin = req.Query("pin");
@@ -176,13 +187,34 @@ main(int argc, char** argv)
 			return HttpServerResponse::Empty(400);
 		}
 
+		// Messaggio di testo (testo nel preview): si stampa, niente da
+		// trasferire; 204 come l'app ufficiale.
+		std::string message;
+		if (MessageOf(in.files, &message)) {
+			std::lock_guard<std::mutex> lock(promptMtx);
+			printf("\nMessaggio da \"%s\":\n%s\n", in.sender.alias.c_str(),
+				message.c_str());
+			return HttpServerResponse::Empty(204);
+		}
+
+		// Una sessione alla volta: 409 subito se c'e' un trasferimento in
+		// corso o un'altra richiesta in attesa di risposta.
+		{
+			std::lock_guard<std::mutex> lock(recvMtx);
+			if (session.IsActive() || promptWaiting)
+				return HttpServerResponse::Empty(409);
+			promptWaiting = true;
+		}
+
 		// Conferma interattiva (a meno di --auto).
+		bool accepted = true;
 		if (!autoAccept) {
-			if (!AskConfirmation(in)) {
+			std::lock_guard<std::mutex> lock(promptMtx);
+			accepted = AskConfirmation(in);
+			if (!accepted)
 				printf("Rifiutato.\n");
-				return HttpServerResponse::Empty(403);
-			}
 		} else {
+			std::lock_guard<std::mutex> lock(promptMtx);
 			printf("\nRichiesta da \"%s\" (%s): %zu file\n",
 				in.sender.alias.c_str(), in.sender.deviceType.c_str(),
 				in.files.size());
@@ -192,6 +224,10 @@ main(int argc, char** argv)
 			}
 		}
 
+		std::lock_guard<std::mutex> lock(recvMtx);
+		promptWaiting = false;
+		if (!accepted)
+			return HttpServerResponse::Empty(403);
 		PrepareOutcome out = session.Prepare(in,
 			ReceiveSession::AcceptPolicy(), req.clientHost);
 		switch (out.status) {
@@ -221,27 +257,38 @@ main(int argc, char** argv)
 
 		// 400 parametri mancanti, 409 altra sessione in corso, 403 token/IP
 		// non validi (tabella errori di /upload, protocollo v2.2).
-		int check = session.UploadStatus(sessionId, fileId, token,
-			req.clientHost);
-		if (check != 0)
-			return HttpServerResponse::Empty(check);
-
-		const FileMetadata* meta = session.File(fileId);
-		if (meta == nullptr)
-			return HttpServerResponse::Empty(403);
+		FileMetadata meta;
+		DeviceInfo sender;
+		{
+			std::lock_guard<std::mutex> lock(recvMtx);
+			int check = session.UploadStatus(sessionId, fileId, token,
+				req.clientHost);
+			if (check != 0)
+				return HttpServerResponse::Empty(check);
+			const FileMetadata* m = session.File(fileId);
+			if (m == nullptr)
+				return HttpServerResponse::Empty(403);
+			meta = *m;
+			sender = session.Sender();
+			session.BeginUpload(fileId);
+		}
 
 		// sha256 errato -> 422 (protocollo v2.2), file scartato.
-		UploadOutcome up = ReceiveUpload(sink, *meta, session.Sender(),
+		UploadOutcome up = ReceiveUpload(sink, meta, sender,
 			req.contentLength, read);
+
+		std::lock_guard<std::mutex> lock(recvMtx);
 		if (up.status != 200) {
+			session.AbortUpload(sessionId, fileId);
 			fprintf(stderr, "upload di %s non salvato: %s\n",
-				meta->fileName.c_str(), up.error.c_str());
+				meta.fileName.c_str(), up.error.c_str());
 			return HttpServerResponse::Empty(up.status);
 		}
 
-		printf("  [RICEVUTO] %s -> %s (%lld byte)\n", meta->fileName.c_str(),
+		printf("  [RICEVUTO] %s -> %s (%lld byte)\n", meta.fileName.c_str(),
 			up.path.c_str(), up.bytes);
-		session.MarkReceived(fileId);
+		if (!session.MarkReceived(sessionId, fileId))
+			return HttpServerResponse::Empty(200); // sessione annullata
 
 		if (session.IsComplete()) {
 			printf("Sessione completata: tutti i file ricevuti.\n");
@@ -252,6 +299,7 @@ main(int argc, char** argv)
 
 	// 3) cancel: annulla la sessione in corso.
 	server.Route("POST", kApiCancel, [&](const HttpRequest& req) {
+		std::lock_guard<std::mutex> lock(recvMtx);
 		if (session.Cancel(req.Query("sessionId")))
 			printf("Sessione annullata dal mittente.\n");
 		return HttpServerResponse::Empty(200);
@@ -297,6 +345,7 @@ main(int argc, char** argv)
 	printf("Premi Ctrl-C per uscire.\n");
 
 	server.Run();
+	server.Stop(); // chiude le connessioni aperte e aspetta i loro thread
 
 	announcer.Stop();
 	FreeTlsIdentity(tls);

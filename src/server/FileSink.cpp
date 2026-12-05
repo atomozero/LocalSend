@@ -97,26 +97,27 @@ FileSink::Sanitize(const std::string& fileName)
 bool
 FileSink::EnsureDir(std::string* err) const
 {
+	std::string dir = Dir();
 	struct stat st;
-	if (stat(fDestDir.c_str(), &st) == 0) {
+	if (stat(dir.c_str(), &st) == 0) {
 		if (S_ISDIR(st.st_mode))
 			return true;
 		if (err)
-			*err = fDestDir + " esiste ma non e' una cartella";
+			*err = dir + " esiste ma non e' una cartella";
 		return false;
 	}
-	if (mkdir(fDestDir.c_str(), 0755) == 0)
+	if (mkdir(dir.c_str(), 0755) == 0 || errno == EEXIST)
 		return true;
 	if (err)
-		*err = std::string("mkdir ") + fDestDir + ": " + std::strerror(errno);
+		*err = std::string("mkdir ") + dir + ": " + std::strerror(errno);
 	return false;
 }
 
 
 std::string
-FileSink::UniquePath(const std::string& name) const
+FileSink::UniquePath(const std::string& dir, const std::string& name)
 {
-	std::string base = fDestDir + "/" + name;
+	std::string base = dir + "/" + name;
 	if (access(base.c_str(), F_OK) != 0)
 		return base;
 
@@ -127,7 +128,7 @@ FileSink::UniquePath(const std::string& name) const
 
 	for (int n = 1; n < 10000; ++n) {
 		std::string cand
-			= fDestDir + "/" + stem + "-" + std::to_string(n) + ext;
+			= dir + "/" + stem + "-" + std::to_string(n) + ext;
 		if (access(cand.c_str(), F_OK) != 0)
 			return cand;
 	}
@@ -142,10 +143,12 @@ FileSink::Open(const std::string& fileName, IncomingFile* in,
 	if (!EnsureDir(err))
 		return false;
 
+	std::lock_guard<std::mutex> lock(fMtx);
+	in->dir = fDestDir;
 	in->name = Sanitize(fileName);
 	// Il .part ha un nome libero suo: due file omonimi in ricezione nella
 	// stessa sessione non si pestano i piedi.
-	in->partPath = UniquePath(in->name + ".part");
+	in->partPath = UniquePath(in->dir, in->name + ".part");
 	in->written = 0;
 	in->file = fopen(in->partPath.c_str(), "wb");
 	if (in->file == nullptr) {
@@ -197,38 +200,20 @@ FileSink::Commit(IncomingFile* in, const ReceivedFileInfo& info,
 		return false;
 	}
 
-	std::string finalPath = UniquePath(in->name);
-	if (rename(in->partPath.c_str(), finalPath.c_str()) != 0) {
-		remove(in->partPath.c_str());
-		if (err)
-			*err = std::string("rename ") + in->partPath + ": "
-				+ std::strerror(errno);
-		return false;
+	std::string finalPath;
+	{
+		std::lock_guard<std::mutex> lock(fMtx);
+		finalPath = UniquePath(in->dir, in->name);
+		if (rename(in->partPath.c_str(), finalPath.c_str()) != 0) {
+			remove(in->partPath.c_str());
+			if (err)
+				*err = std::string("rename ") + in->partPath + ": "
+					+ std::strerror(errno);
+			return false;
+		}
 	}
 
-	BNode node(finalPath.c_str());
-	if (node.InitCheck() == B_OK) {
-		// Tipo MIME: Tracker mostra l'icona giusta e apre l'app giusta.
-		if (!info.mimeType.empty()) {
-			BNodeInfo nodeInfo(&node);
-			nodeInfo.SetType(info.mimeType.c_str());
-		}
-		if (!info.senderAlias.empty()) {
-			EnsureSenderIndex(finalPath);
-			BString alias(info.senderAlias.c_str());
-			node.WriteAttrString(kAttrSender, &alias);
-		}
-		if (!info.senderFingerprint.empty()) {
-			BString fp(info.senderFingerprint.c_str());
-			node.WriteAttrString(kAttrFingerprint, &fp);
-		}
-		time_t now = time(nullptr);
-		node.WriteAttr(kAttrReceived, B_TIME_TYPE, 0, &now, sizeof(now));
-		// Data di modifica originale (metadata.modified del protocollo).
-		// Per ultima, cosi' nessuna scrittura successiva la sovrascrive.
-		if (info.modified > 0)
-			node.SetModificationTime(info.modified);
-	}
+	ApplyReceivedInfo(finalPath, info);
 
 	if (outPath)
 		*outPath = finalPath;
@@ -236,10 +221,49 @@ FileSink::Commit(IncomingFile* in, const ReceivedFileInfo& info,
 }
 
 
+std::string
+FileSink::Dir() const
+{
+	std::lock_guard<std::mutex> lock(fMtx);
+	return fDestDir;
+}
+
+
+void
+ApplyReceivedInfo(const std::string& path, const ReceivedFileInfo& info)
+{
+	BNode node(path.c_str());
+	if (node.InitCheck() != B_OK)
+		return;
+	// Tipo MIME: Tracker mostra l'icona giusta e apre l'app giusta.
+	if (!info.mimeType.empty()) {
+		BNodeInfo nodeInfo(&node);
+		nodeInfo.SetType(info.mimeType.c_str());
+	}
+	if (!info.senderAlias.empty()) {
+		EnsureSenderIndex(path);
+		BString alias(info.senderAlias.c_str());
+		node.WriteAttrString(kAttrSender, &alias);
+	}
+	if (!info.senderFingerprint.empty()) {
+		BString fp(info.senderFingerprint.c_str());
+		node.WriteAttrString(kAttrFingerprint, &fp);
+	}
+	time_t now = time(nullptr);
+	node.WriteAttr(kAttrReceived, B_TIME_TYPE, 0, &now, sizeof(now));
+	// Data di modifica originale (metadata.modified del protocollo).
+	// Per ultima, cosi' nessuna scrittura successiva la sovrascrive.
+	if (info.modified > 0)
+		node.SetModificationTime(info.modified);
+}
+
+
 void
 FileSink::SetDir(const std::string& dir)
 {
-	fDestDir = NormalizeDir(dir);
+	std::string normalized = NormalizeDir(dir);
+	std::lock_guard<std::mutex> lock(fMtx);
+	fDestDir = normalized;
 }
 
 } // namespace LocalSend

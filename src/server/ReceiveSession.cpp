@@ -27,7 +27,7 @@ ReceiveSession::Prepare(const IncomingPrepareUpload& req,
 			continue; // file rifiutato: niente token
 		std::string token = fGenerator();
 		result.fileTokens[f.id] = token;
-		entries[f.id] = Entry{f, token, false};
+		entries[f.id] = Entry{f, token, false, false};
 	}
 
 	if (entries.empty())
@@ -59,8 +59,8 @@ ReceiveSession::ValidateUpload(const std::string& sessionId,
 	auto it = fEntries.find(fileId);
 	if (it == fEntries.end())
 		return false;
-	if (it->second.received)
-		return false; // gia' ricevuto: niente doppioni
+	if (it->second.received || it->second.inProgress)
+		return false; // gia' ricevuto o in arrivo: niente doppioni
 	return token == it->second.token;
 }
 
@@ -79,11 +79,38 @@ ReceiveSession::UploadStatus(const std::string& sessionId,
 
 
 bool
-ReceiveSession::MarkReceived(const std::string& fileId)
+ReceiveSession::BeginUpload(const std::string& fileId)
 {
 	auto it = fEntries.find(fileId);
 	if (it == fEntries.end())
 		return false;
+	it->second.inProgress = true;
+	return true;
+}
+
+
+void
+ReceiveSession::AbortUpload(const std::string& sessionId,
+	const std::string& fileId)
+{
+	if (!IsActive() || sessionId != fSessionId)
+		return;
+	auto it = fEntries.find(fileId);
+	if (it != fEntries.end())
+		it->second.inProgress = false;
+}
+
+
+bool
+ReceiveSession::MarkReceived(const std::string& sessionId,
+	const std::string& fileId)
+{
+	if (!IsActive() || sessionId != fSessionId)
+		return false;
+	auto it = fEntries.find(fileId);
+	if (it == fEntries.end())
+		return false;
+	it->second.inProgress = false;
 	it->second.received = true;
 	return true;
 }

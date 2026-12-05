@@ -14,6 +14,7 @@
 
 #include <cstdio>
 #include <ctime>
+#include <mutex>
 #include <string>
 
 namespace LocalSend {
@@ -33,9 +34,15 @@ struct ReceivedFileInfo {
 	std::string senderFingerprint; // vuoto = attributo omesso
 };
 
+// Applica a un file gia' su disco tipo MIME, attributi LocalSend:* e data
+// di modifica (vedi ReceivedFileInfo). Usato da FileSink::Commit e dai
+// download dalla bacheca di un peer.
+void ApplyReceivedInfo(const std::string& path, const ReceivedFileInfo& info);
+
 // File in arrivo, tra Open e Commit/Abort.
 struct IncomingFile {
 	FILE* file = nullptr;
+	std::string dir;      // cartella di destinazione al momento di Open
 	std::string name;     // nome sanificato richiesto
 	std::string partPath; // file temporaneo ".part"
 	long long written = 0;
@@ -49,6 +56,7 @@ public:
 	bool EnsureDir(std::string* err = nullptr) const;
 
 	// Apre "<destDir>/<nome sanificato>.part" per una ricezione a blocchi.
+	// Thread-safe, come Write/Commit/Abort su IncomingFile diversi.
 	bool Open(const std::string& fileName, IncomingFile* in,
 		std::string* err = nullptr) const;
 	// Accoda un blocco. false su errore di scrittura (disco pieno, ...).
@@ -63,15 +71,21 @@ public:
 	// Nome-file sicuro: solo il basename, mai vuoto/"."/"..".
 	static std::string Sanitize(const std::string& fileName);
 
-	const std::string& Dir() const { return fDestDir; }
+	std::string Dir() const;
 
 	// Cambia la cartella di destinazione (per le impostazioni).
 	void SetDir(const std::string& dir);
 
 private:
-	// Percorso libero in destDir per 'name' (aggiunge -1, -2... se occupato).
-	std::string UniquePath(const std::string& name) const;
+	// Percorso libero in 'dir' per 'name' (aggiunge -1, -2... se occupato).
+	static std::string UniquePath(const std::string& dir,
+		const std::string& name);
 
+	// Upload paralleli: la scelta di un nome libero e la sua occupazione
+	// (creazione del .part, rename finale) avvengono sotto questo lock,
+	// cosi' due file omonimi non finiscono sullo stesso percorso. Protegge
+	// anche fDestDir (SetDir dal thread della finestra).
+	mutable std::mutex fMtx;
 	std::string fDestDir;
 };
 

@@ -1,13 +1,38 @@
 #include "client/UploadSession.h"
 
 #include <atomic>
+#include <cstdio>
 #include <thread>
 #include <utility>
 
+#include "net/TlsContext.h"
 #include "net/haiku/SocketHttpClient.h"
 #include "protocol/Constants.h"
 
 namespace LocalSend {
+
+namespace {
+
+// SHA-256 di un file letto a blocchi; vuoto se illeggibile (il campo
+// resta null e il ricevente non verifica).
+std::string
+FileSha256(const std::string& path)
+{
+	FILE* f = fopen(path.c_str(), "rb");
+	if (f == nullptr)
+		return std::string();
+	Sha256Stream hash;
+	char buf[65536];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+		hash.Update(buf, n);
+	bool ok = ferror(f) == 0;
+	fclose(f);
+	return ok ? hash.HexDigest() : std::string();
+}
+
+} // namespace
+
 
 bool
 SendReport::AllSent() const
@@ -42,10 +67,17 @@ UploadSession::Cancel(const std::string& host, int port,
 
 SendReport
 UploadSession::Send(const std::string& host, int port,
-	const std::vector<FileMetadata>& files, const std::string& pin,
+	const std::vector<FileMetadata>& filesIn, const std::string& pin,
 	ProgressFn progress)
 {
 	SendReport report;
+
+	// Passo 0: sha256 dei file, letti a blocchi.
+	std::vector<FileMetadata> files = filesIn;
+	for (auto& f : files) {
+		if (f.sha256.empty() && !f.localPath.empty())
+			f.sha256 = FileSha256(f.localPath);
+	}
 
 	// Passo 1: prepare-upload (solo metadati).
 	std::string preparePath = kApiPrepareUpload;
@@ -57,13 +89,38 @@ UploadSession::Send(const std::string& host, int port,
 		body.Dump());
 	report.prepareStatus = resp.status;
 
+	if (resp.status == 204) {
+		// 204 "nessun trasferimento necessario": per un messaggio (testo nel
+		// preview) e' la consegna riuscita, come risponde l'app ufficiale;
+		// per dei file vuol dire che il ricevente non ne ha voluto nessuno.
+		report.prepared = true;
+		bool message = MessageOf(files, nullptr);
+		for (const auto& f : files) {
+			FileOutcome out;
+			out.fileId = f.id;
+			out.fileName = f.fileName;
+			out.status = message ? FileOutcome::Status::Sent
+				: FileOutcome::Status::Rejected;
+			out.detail = message ? "messaggio consegnato"
+				: "nessun file richiesto dal ricevente";
+			report.files.push_back(out);
+		}
+		return report;
+	}
 	if (!resp.IsOk()) {
-		// 204 = nessun file accettato; 401/403 = PIN/rifiuto; 409 = sessione in
-		// corso; 429 = troppe richieste; altri = errore.
+		// 401/403 = PIN/rifiuto; 409 = sessione in corso; 429 = troppe
+		// richieste; altri = errore.
 		return report;
 	}
 
-	PrepareUploadResult prep = ParsePrepareUploadResponse(resp.body);
+	PrepareUploadResult prep;
+	try {
+		prep = ParsePrepareUploadResponse(resp.body);
+	} catch (...) {
+		// Risposta 2xx non valida: errore, non un'eccezione che
+		// terminerebbe il thread di invio (e con esso l'app).
+		return report;
+	}
 	report.prepared = true;
 	report.sessionId = prep.sessionId;
 

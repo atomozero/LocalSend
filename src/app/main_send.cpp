@@ -20,7 +20,7 @@
 #include "client/UploadSession.h"
 #include "net/haiku/SocketHttpClient.h"
 #include "protocol/Constants.h"
-#include "protocol/Fingerprint.h"
+#include "net/TlsContext.h"
 
 using namespace LocalSend;
 
@@ -101,14 +101,22 @@ main(int argc, char** argv)
 		files.push_back(m);
 	}
 
-	// Identita' del device: fingerprint persistente nella cartella
-	// impostazioni (fino alla 1.5.3 stava nella cartella corrente).
+	// Identita' del device: la stessa identita' TLS della GUI e di
+	// localsend-receive. Il certificato va presentato nell'handshake (mTLS)
+	// e il fingerprint dichiarato deve esserne lo SHA-256: i riceventi
+	// ufficiali recenti rifiutano (403) un prepare-upload che non torna.
+	TlsIdentity tls = LoadOrCreateTls(SettingsPath(kTlsKeyFile),
+		SettingsPath(kTlsCertFile), "localsend");
+	if (!tls.ctx) {
+		fprintf(stderr, "impossibile creare il certificato TLS\n");
+		return 1;
+	}
+	SocketHttpClient::SetClientIdentity(tls.ctx);
 	DeviceInfo info;
 	info.alias = alias;
 	info.port = kDefaultPort;
-	info.protocol = "http";
-	MigrateLegacyFile("localsend_fingerprint", "fingerprint");
-	info.fingerprint = LoadOrCreateFingerprint(SettingsPath("fingerprint"));
+	info.protocol = "https";
+	info.fingerprint = tls.fingerprint;
 
 	printf("Mittente: %s (fp %.8s...)\n", info.alias.c_str(),
 		info.fingerprint.c_str());

@@ -2,6 +2,8 @@
 // upload in arrivo, traccia il completamento. Speculare a UploadSession
 // (mittente, L0): stessa nozione di sessionId+token, lato opposto. NON dipende
 // dai socket ne' da IHttpServer: logica pura, testabile senza rete.
+// Non e' thread-safe: con il server a connessioni parallele il chiamante
+// la protegge con un mutex (ma non durante la ricezione dei byte).
 #ifndef _LOCALSEND_RECEIVE_SESSION_H
 #define _LOCALSEND_RECEIVE_SESSION_H
 
@@ -44,7 +46,7 @@ public:
 		const std::string& senderHost = "");
 
 	// Valida una richiesta di upload (sessionId + fileId + token coerenti con
-	// la sessione attiva e file non gia' ricevuto). Se la sessione e' legata a
+	// la sessione attiva e file non gia' ricevuto ne' in ricezione). Se la sessione e' legata a
 	// un IP e 'senderHost' e' noto e diverso, l'upload viene rifiutato.
 	bool ValidateUpload(const std::string& sessionId, const std::string& fileId,
 		const std::string& token, const std::string& senderHost = "") const;
@@ -57,8 +59,19 @@ public:
 	int UploadStatus(const std::string& sessionId, const std::string& fileId,
 		const std::string& token, const std::string& senderHost = "") const;
 
-	// Segna un file come ricevuto per intero. Ritorna false se sconosciuto.
-	bool MarkReceived(const std::string& fileId);
+	// Il file comincia ad arrivare: finche' non arriva o fallisce, un
+	// secondo upload dello stesso file e' rifiutato (403). Ritorna false
+	// se sconosciuto.
+	bool BeginUpload(const std::string& fileId);
+
+	// Upload fallito: il file torna ricevibile (il mittente puo' ritentare).
+	// Senza effetto se 'sessionId' non e' piu' la sessione attiva.
+	void AbortUpload(const std::string& sessionId, const std::string& fileId);
+
+	// Segna un file come ricevuto per intero. Ritorna false se sconosciuto
+	// o se 'sessionId' non e' piu' la sessione attiva (annullata durante
+	// l'upload, magari sostituita da una nuova che riusa gli stessi fileId).
+	bool MarkReceived(const std::string& sessionId, const std::string& fileId);
 
 	// Tutti i file accettati sono stati ricevuti.
 	bool IsComplete() const;
@@ -86,6 +99,7 @@ private:
 		FileMetadata meta;
 		std::string token;
 		bool received = false;
+		bool inProgress = false;
 	};
 
 	TokenGen fGenerator;

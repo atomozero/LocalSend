@@ -15,7 +15,10 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cstring>
+#include <chrono>
 #include <functional>
+#include <string>
+#include <thread>
 
 namespace LocalSend {
 
@@ -226,6 +229,19 @@ SocketHttpServer::Run()
 		return;
 	fRunning = true;
 	while (fRunning) {
+		// Slot libero prima di accettare: oltre kMaxConnections le nuove
+		// connessioni restano nella coda di listen.
+		{
+			std::unique_lock<std::mutex> lock(fConnMtx);
+			// wait_for: Interrupt (da un gestore di segnale) non puo'
+			// notificare la condition variable.
+			while (fRunning
+					&& static_cast<int>(fClients.size()) >= kMaxConnections)
+				fConnCv.wait_for(lock, std::chrono::milliseconds(500));
+		}
+		if (!fRunning)
+			break;
+
 		sockaddr_in peer{};
 		socklen_t peerLen = sizeof(peer);
 		int client = accept(fListenFd, (sockaddr*)&peer, &peerLen);
@@ -238,9 +254,32 @@ SocketHttpServer::Run()
 		// dispositivi che ci contattano senza multicast.
 		char ip[INET_ADDRSTRLEN] = {0};
 		inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof(ip));
-		HandleConnection(client, ip);
-		close(client);
+		std::string host = ip;
+
+		{
+			std::lock_guard<std::mutex> lock(fConnMtx);
+			fClients.insert(client);
+		}
+		std::thread([this, client, host]() {
+			HandleConnection(client, host.c_str());
+			{
+				std::lock_guard<std::mutex> lock(fConnMtx);
+				fClients.erase(client);
+				close(client);
+			}
+			fConnCv.notify_all();
+		}).detach();
 	}
+}
+
+
+void
+SocketHttpServer::Interrupt()
+{
+	fRunning = false;
+	int listenFd = fListenFd;
+	if (listenFd >= 0)
+		shutdown(listenFd, SHUT_RDWR);
 }
 
 
@@ -248,10 +287,20 @@ void
 SocketHttpServer::Stop()
 {
 	fRunning = false;
-	if (fListenFd >= 0) {
-		close(fListenFd);
-		fListenFd = -1;
+	int listenFd = fListenFd.exchange(-1);
+	if (listenFd >= 0) {
+		// shutdown sblocca un accept() in corso in Run.
+		shutdown(listenFd, SHUT_RDWR);
+		close(listenFd);
 	}
+
+	// Interrompi le connessioni aperte (letture e scritture falliscono
+	// subito) e aspetta che i thread degli handler escano.
+	std::unique_lock<std::mutex> lock(fConnMtx);
+	for (int fd : fClients)
+		shutdown(fd, SHUT_RDWR);
+	fConnCv.notify_all();
+	fConnCv.wait(lock, [this] { return fClients.empty(); });
 }
 
 
