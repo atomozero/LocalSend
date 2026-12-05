@@ -3,6 +3,7 @@
 #ifndef _LOCALSEND_TLS_CONTEXT_H
 #define _LOCALSEND_TLS_CONTEXT_H
 
+#include <cstddef>
 #include <string>
 
 namespace LocalSend {
@@ -17,7 +18,17 @@ struct TlsIdentity {
 
 // Crea un certificato self-signed RSA-2048, un SSL_CTX server configurato,
 // e calcola il fingerprint. Ritorna ctx=nullptr se qualcosa fallisce.
+// Identita' effimera: a ogni chiamata nasce un fingerprint diverso.
 TlsIdentity CreateSelfSignedTls(const std::string& commonName);
+
+// Identita' persistente: carica chiave e certificato da keyPath/certPath
+// (PEM) se ci sono e sono coerenti; altrimenti li genera e li salva (la
+// chiave con permessi 0600). Cosi' il fingerprint, cioe' l'identita' del
+// dispositivo per preferiti e contatti prioritari degli altri peer, resta
+// lo stesso tra un avvio e l'altro. Se il salvataggio fallisce l'identita'
+// generata vale comunque per questa sessione.
+TlsIdentity LoadOrCreateTls(const std::string& keyPath,
+	const std::string& certPath, const std::string& commonName);
 
 // Libera il contesto SSL.
 void FreeTlsIdentity(TlsIdentity& identity);
@@ -26,6 +37,24 @@ void FreeTlsIdentity(TlsIdentity& identity);
 // fingerprint del certificato e per verificare l'integrita' dei file ricevuti
 // contro il campo "sha256" dei metadati (protocollo LocalSend v2.2).
 std::string Sha256Hex(const std::string& data);
+
+// SHA-256 incrementale, per verificare un file mentre arriva a blocchi
+// senza tenerlo tutto in memoria.
+class Sha256Stream {
+public:
+	Sha256Stream();
+	~Sha256Stream();
+
+	void Update(const char* data, size_t len);
+	// Hex minuscolo, come Sha256Hex. Da chiamare una sola volta.
+	std::string HexDigest();
+
+private:
+	Sha256Stream(const Sha256Stream&) = delete;
+	Sha256Stream& operator=(const Sha256Stream&) = delete;
+
+	void* fCtx; // EVP_MD_CTX*
+};
 
 } // namespace LocalSend
 

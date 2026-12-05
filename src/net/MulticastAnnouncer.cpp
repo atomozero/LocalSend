@@ -25,7 +25,8 @@ MulticastAnnouncer::MulticastAnnouncer(const DeviceInfo& info)
 	:
 	fInfo(info),
 	fFd(-1),
-	fRunning(false)
+	fRunning(false),
+	fReconnect(false)
 {
 }
 
@@ -50,21 +51,20 @@ MulticastAnnouncer::Start()
 bool
 MulticastAnnouncer::_OpenSocket()
 {
-	fFd = socket(AF_INET, SOCK_DGRAM, 0);
-	if (fFd < 0)
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd < 0)
 		return false;
 
 	int yes = 1;
-	setsockopt(fFd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
 	// Bind su porta del protocollo per ricevere annunci degli altri.
 	sockaddr_in bindAddr{};
 	bindAddr.sin_family = AF_INET;
 	bindAddr.sin_addr.s_addr = htonl(INADDR_ANY);
 	bindAddr.sin_port = htons(kDefaultPort);
-	if (bind(fFd, (sockaddr*)&bindAddr, sizeof(bindAddr)) < 0) {
-		close(fFd);
-		fFd = -1;
+	if (bind(fd, (sockaddr*)&bindAddr, sizeof(bindAddr)) < 0) {
+		close(fd);
 		return false;
 	}
 
@@ -96,24 +96,47 @@ MulticastAnnouncer::_OpenSocket()
 	ip_mreq mreq{};
 	mreq.imr_multiaddr.s_addr = inet_addr(kMulticastGroup);
 	mreq.imr_interface.s_addr = ifAddr;
-	if (setsockopt(fFd, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+	if (setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP,
 			&mreq, sizeof(mreq)) < 0) {
 		// Rete non pronta (nessuna interfaccia/rotta): ritenta piu' tardi.
-		close(fFd);
-		fFd = -1;
+		close(fd);
 		return false;
 	}
 
 	// Invia gli annunci sull'interfaccia LAN (non su quella di default).
 	in_addr mif{};
 	mif.s_addr = ifAddr;
-	setsockopt(fFd, IPPROTO_IP, IP_MULTICAST_IF, &mif, sizeof(mif));
+	setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mif, sizeof(mif));
 
 	// TTL = 1: solo LAN locale.
 	unsigned char ttl = 1;
-	setsockopt(fFd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+	setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
 
+	std::lock_guard<std::mutex> lock(fFdMtx);
+	fFd = fd;
 	return true;
+}
+
+
+void
+MulticastAnnouncer::_ReopenSocket()
+{
+	{
+		std::lock_guard<std::mutex> lock(fFdMtx);
+		if (fFd >= 0) {
+			close(fFd);
+			fFd = -1;
+		}
+	}
+	while (fRunning && !_OpenSocket())
+		usleep(2000000);
+}
+
+
+void
+MulticastAnnouncer::Reconnect()
+{
+	fReconnect = true;
 }
 
 
@@ -123,9 +146,13 @@ MulticastAnnouncer::Stop()
 	if (!fRunning)
 		return;
 	fRunning = false;
-	if (fFd >= 0) {
-		// Chiude il socket per sbloccare select().
-		shutdown(fFd, SHUT_RDWR);
+	{
+		// Sotto lock: il thread potrebbe star riaprendo il socket.
+		std::lock_guard<std::mutex> lock(fFdMtx);
+		if (fFd >= 0) {
+			// Chiude il socket per sbloccare select().
+			shutdown(fFd, SHUT_RDWR);
+		}
 	}
 	if (fThread.joinable())
 		fThread.join();
@@ -143,6 +170,7 @@ MulticastAnnouncer::TriggerBurst()
 	// rispondono in unicast in pochi ms, quindi la lista si popola
 	// senza attendere kAnnounceInterval. Safe da thread esterni:
 	// sendto e' atomico a livello kernel; fFd e' stabile tra Start/Stop.
+	std::lock_guard<std::mutex> lock(fFdMtx);
 	if (!fRunning || fFd < 0)
 		return;
 	sockaddr_in groupAddr{};
@@ -234,6 +262,19 @@ MulticastAnnouncer::Run()
 
 		if (!fRunning)
 			break;
+
+		// Rete cambiata: socket nuovo sull'interfaccia attuale e annuncio
+		// immediato, cosi' i peer ci rivedono senza aspettare il timer.
+		if (fReconnect.exchange(false)) {
+			_ReopenSocket();
+			if (!fRunning)
+				break;
+			std::string annMsg = _AnnounceJson(true);
+			sendto(fFd, annMsg.data(), annMsg.size(), 0,
+				(sockaddr*)&groupAddr, sizeof(groupAddr));
+			lastAnnounce = time(nullptr);
+			continue;
+		}
 
 		// Drena TUTTI i pacchetti in coda, non solo il primo: piu' peer
 		// possono annunciarsi/rispondere quasi insieme (es. le repliche al

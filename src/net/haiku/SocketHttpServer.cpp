@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -12,6 +13,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <functional>
 
@@ -39,6 +41,8 @@ ReasonPhrase(int status)
 		case 403: return "Forbidden";
 		case 404: return "Not Found";
 		case 409: return "Conflict";
+		case 422: return "Unprocessable Content";
+		case 429: return "Too Many Requests";
 		case 500: return "Internal Server Error";
 		default:  return "OK";
 	}
@@ -102,20 +106,47 @@ MakeSslWriter(SSL* ssl)
 }
 
 
+bool
+WriteHead(const WriteFn& writeFn, const HttpServerResponse& r,
+	long long contentLength)
+{
+	std::string head = "HTTP/1.1 " + std::to_string(r.status) + " "
+		+ ReasonPhrase(r.status) + "\r\n"
+		+ "Content-Type: " + r.contentType + "\r\n"
+		+ "Content-Length: " + std::to_string(contentLength) + "\r\n"
+		+ r.extraHeaders
+		+ "Connection: close\r\n\r\n";
+	return writeFn(head.data(), head.size());
+}
+
+
 void
 WriteResponse(const WriteFn& writeFn, const HttpServerResponse& r)
 {
-	char head[512];
-	snprintf(head, sizeof(head),
-		"HTTP/1.1 %d %s\r\n"
-		"Content-Type: %s\r\n"
-		"Content-Length: %zu\r\n"
-		"%s"
-		"Connection: close\r\n"
-		"\r\n",
-		r.status, ReasonPhrase(r.status), r.contentType.c_str(),
-		r.body.size(), r.extraHeaders.c_str());
-	if (!writeFn(head, std::strlen(head)))
+	if (!r.bodyFile.empty()) {
+		// Corpo da file, a blocchi: niente copia in memoria.
+		FILE* f = fopen(r.bodyFile.c_str(), "rb");
+		struct stat st;
+		if (f == nullptr || fstat(fileno(f), &st) != 0
+				|| !S_ISREG(st.st_mode)) {
+			if (f != nullptr)
+				fclose(f);
+			WriteResponse(writeFn, HttpServerResponse::Empty(404));
+			return;
+		}
+		if (WriteHead(writeFn, r, static_cast<long long>(st.st_size))) {
+			char buf[65536];
+			size_t n;
+			while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+				if (!writeFn(buf, n))
+					break;
+			}
+		}
+		fclose(f);
+		return;
+	}
+
+	if (!WriteHead(writeFn, r, static_cast<long long>(r.body.size())))
 		return;
 	if (!r.body.empty())
 		writeFn(r.body.data(), r.body.size());
@@ -149,6 +180,14 @@ SocketHttpServer::Route(const std::string& method, const std::string& path,
 	Handler handler)
 {
 	fRoutes[method + " " + path] = std::move(handler);
+}
+
+
+void
+SocketHttpServer::RouteStream(const std::string& method,
+	const std::string& path, StreamHandler handler)
+{
+	fStreamRoutes[method + " " + path] = std::move(handler);
 }
 
 
@@ -312,6 +351,52 @@ SocketHttpServer::HandleConnection(int clientFd, const char* clientHost)
 				if (key == "content-length")
 					contentLength = atoll(val.c_str());
 			}
+		}
+
+		req.contentLength = contentLength;
+
+		// Route in streaming: l'handler legge il body da se', a blocchi.
+		// I byte gia' arrivati insieme agli header vengono consegnati per
+		// primi, poi si legge dal socket fino a Content-Length.
+		auto streamIt = fStreamRoutes.find(req.method + " " + req.path);
+		if (streamIt != fStreamRoutes.end()) {
+			long long consumed = 0;
+			size_t pending = 0; // offset nei byte gia' bufferizzati
+			bool report = true; // progresso solo per i byte dell'handler
+			BodyReader reader = [&](char* out, size_t len) -> long long {
+				if (consumed >= contentLength)
+					return 0;
+				size_t want = len;
+				if (static_cast<long long>(want) > contentLength - consumed)
+					want = static_cast<size_t>(contentLength - consumed);
+				ssize_t n;
+				if (pending < body.size()) {
+					n = static_cast<ssize_t>(
+						std::min(want, body.size() - pending));
+					memcpy(out, body.data() + pending,
+						static_cast<size_t>(n));
+					pending += static_cast<size_t>(n);
+				} else {
+					n = readFn(out, want);
+					if (n <= 0)
+						return -1;
+				}
+				consumed += n;
+				if (report && fBodyProgress && contentLength > 0)
+					fBodyProgress(consumed, contentLength);
+				return n;
+			};
+			HttpServerResponse resp = streamIt->second(req, reader);
+			// Se l'handler risponde senza aver letto tutto il body (es.
+			// 403/409 su un upload rifiutato), scarta il resto prima di
+			// rispondere: altrimenti il mittente, ancora intento a
+			// scrivere, troverebbe la connessione chiusa e non vedrebbe
+			// mai il codice di stato.
+			report = false;
+			while (reader(tmp, sizeof(tmp)) > 0) {
+			}
+			WriteResponse(writeFn, resp);
+			goto cleanup;
 		}
 
 		// Body: completa la lettura fino a content-length.

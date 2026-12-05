@@ -1,5 +1,7 @@
 #include "protocol/Models.h"
 
+#include <cstdio>
+
 namespace LocalSend {
 
 JsonValue
@@ -99,6 +101,62 @@ FileMetadata::FromJson(const JsonValue& v)
 			f.accessed = m.At("accessed").AsString();
 	}
 	return f;
+}
+
+
+namespace {
+
+// Giorni dal 1970-01-01 per una data del calendario gregoriano
+// (algoritmo "days from civil" di Howard Hinnant).
+long long
+DaysFromCivil(long long y, unsigned m, unsigned d)
+{
+	y -= m <= 2;
+	const long long era = (y >= 0 ? y : y - 399) / 400;
+	const unsigned yoe = static_cast<unsigned>(y - era * 400);
+	const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + static_cast<long long>(doe) - 719468;
+}
+
+} // namespace
+
+
+bool
+ParseIso8601(const std::string& text, long long* outEpoch)
+{
+	int year, month, day, hour, minute, second;
+	int consumed = 0;
+	if (sscanf(text.c_str(), "%4d-%2d-%2dT%2d:%2d:%2d%n", &year, &month,
+			&day, &hour, &minute, &second, &consumed) != 6)
+		return false;
+	if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23
+			|| minute > 59 || second > 60)
+		return false;
+
+	const char* p = text.c_str() + consumed;
+	// Frazioni di secondo: ignorate.
+	if (*p == '.') {
+		p++;
+		while (*p >= '0' && *p <= '9')
+			p++;
+	}
+	long long offset = 0;
+	if (*p == '+' || *p == '-') {
+		int oh = 0;
+		int om = 0;
+		if (sscanf(p + 1, "%2d:%2d", &oh, &om) != 2
+				&& sscanf(p + 1, "%2d%2d", &oh, &om) != 2)
+			return false;
+		offset = (oh * 3600LL + om * 60LL) * (*p == '-' ? -1 : 1);
+	} else if (*p != 'Z' && *p != 'z' && *p != '\0') {
+		return false;
+	}
+
+	*outEpoch = DaysFromCivil(year, static_cast<unsigned>(month),
+			static_cast<unsigned>(day)) * 86400LL
+		+ hour * 3600LL + minute * 60LL + second - offset;
+	return true;
 }
 
 

@@ -55,6 +55,12 @@ struct FileMetadata {
 	static FileMetadata FromJson(const JsonValue& v);
 };
 
+// Converte una data ISO 8601 dei metadati ("2021-01-01T12:34:56Z",
+// anche con frazioni di secondo o fuso "+01:00"; senza fuso vale UTC) in
+// secondi dall'epoch. false se il formato non e' riconosciuto. Pura, senza
+// dipendere da timegm (che su Haiku sta in libbsd).
+bool ParseIso8601(const std::string& text, long long* outEpoch);
+
 // Costruisce il body completo del prepare-upload (mittente, L0).
 JsonValue BuildPrepareUpload(const DeviceInfo& info,
 	const std::vector<FileMetadata>& files);

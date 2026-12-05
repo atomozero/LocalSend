@@ -22,6 +22,9 @@ public:
 	HttpResponse Get(const std::string& host, int port,
 		const std::string& path) override;
 
+	HttpResponse GetToFile(const std::string& host, int port,
+		const std::string& path, const std::string& filePath) override;
+
 	HttpResponse Post(const std::string& host, int port,
 		const std::string& path, const std::string& contentType,
 		const std::string& body) override;
@@ -32,6 +35,12 @@ public:
 		TransferProgressFn progress = nullptr) override;
 
 private:
+	// GET comune: con 'sink' il body di una risposta 2xx va al sink, a
+	// blocchi, invece che in memoria.
+	HttpResponse _Get(const std::string& host, int port,
+		const std::string& path,
+		const std::function<bool(const char*, size_t)>* sink);
+
 	void* fSslCtx; // SSL_CTX*, nullptr se TLS disabilitato
 };
 

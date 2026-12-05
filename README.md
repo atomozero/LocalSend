@@ -31,7 +31,14 @@ If LocalSend for Haiku saves you time, consider supporting development: [![Buy M
   dedicated **priority-contacts** allow-list keyed by TLS fingerprint
 * Integrity-checked transfers: received files are verified against the sender's
   `sha256` and discarded on mismatch
-* Received files land in your **Downloads** folder, with BFS MIME types applied
+* Received files land in your **Downloads** folder with their MIME type, their
+  original modification date and BFS attributes recording who sent them; the
+  sender attribute is indexed, so a query (Tracker's Find "by formula", or
+  the `query` command) finds every file a device sent you
+* Files of any size stream straight between disk and network, never loaded
+  whole into memory
+* Follows network changes (new address, cable or Wi-Fi reconnected) and
+  re-announces itself at once
 * Parallel file uploads for improved performance
 * Localized via the Haiku Locale Kit (English, Italian, Japanese, Chinese,
   Spanish) — the UI follows your system language automatically
@@ -128,6 +135,23 @@ The settings window is organized into tabs:
 - **Receiving** — PIN, quick save, auto-accept from favorites
 - **Board** — board visibility, auto-download, priority-contacts list
 - **Integration** — Deskbar and desktop replicants
+
+Settings, history, favorites and the device's TLS identity (`tls_key.pem`,
+readable only by you, and `tls_cert.pem`) are kept in
+`~/config/settings/LocalSend`. The identity is created on first launch and
+reused afterwards, so the device fingerprint stays the same across restarts.
+Files written by older versions (`localsend_*` in the folder the app was
+launched from, usually your home) are moved there automatically.
+
+Received files carry these attributes, readable with `listattr` and
+searchable with a query such as `query 'LocalSend:sender == "Pixel 8"'`:
+
+- `LocalSend:sender` — the sender's device name (indexed)
+- `LocalSend:fingerprint` — the sender's fingerprint
+- `LocalSend:received` — when the file arrived
+
+Files shared on the board follow renames and moves in Tracker; a file that is
+deleted or moved to the Trash leaves the board.
 
 ## Install (package)
 

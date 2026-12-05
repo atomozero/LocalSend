@@ -38,6 +38,7 @@ ReceiveSession::Prepare(const IncomingPrepareUpload& req,
 	result.sessionId = fSessionId;
 	fEntries = std::move(entries);
 	fSenderHost = senderHost;
+	fSender = req.sender;
 	fActive = true;
 	return PrepareOutcome{PrepareStatus::Accepted, result};
 }
@@ -117,6 +118,7 @@ ReceiveSession::Reset()
 	fActive = false;
 	fSessionId.clear();
 	fSenderHost.clear();
+	fSender = DeviceInfo();
 	fEntries.clear();
 }
 

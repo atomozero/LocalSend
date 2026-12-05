@@ -19,6 +19,7 @@ SEND_SRC = $(PROTO) \
 	src/net/haiku/SocketHttpClient.cpp \
 	src/client/FileSource.cpp \
 	src/client/UploadSession.cpp \
+	src/app/SettingsPaths.cpp \
 	src/app/main_send.cpp
 
 # Ricevente (L1 + L2 scoperta + L3 HTTPS).
@@ -29,6 +30,8 @@ RECV_SRC = $(PROTO) \
 	src/net/haiku/SocketHttpServer.cpp \
 	src/server/FileSink.cpp \
 	src/server/ReceiveSession.cpp \
+	src/server/UploadReceiver.cpp \
+	src/app/SettingsPaths.cpp \
 	src/app/main_receive.cpp
 
 SSL_LIBS = -lssl -lcrypto
@@ -44,6 +47,8 @@ GUI_SRC = $(PROTO) \
 	src/client/UploadSession.cpp \
 	src/server/FileSink.cpp \
 	src/server/ReceiveSession.cpp \
+	src/server/UploadReceiver.cpp \
+	src/app/SettingsPaths.cpp \
 	src/app/DeskbarItem.cpp \
 	src/replicant/DesktopReplicant.cpp \
 	src/app/main_gui.cpp
@@ -73,7 +78,7 @@ $(RECV_BIN): $(RECV_OBJ)
 # -llocalestub: fornisce BLocaleRoster::GetCatalog() per-immagine, usato dai
 # B_TRANSLATE (Locale Kit). Le traduzioni vivono in catalogs (target catalogs).
 $(GUI_BIN): $(GUI_OBJ)
-	$(CXX) $(CXXFLAGS) -o $@ $(GUI_OBJ) $(LDLIBS) $(SSL_LIBS) -lbe -ltracker -lqrencode -llocalestub
+	$(CXX) $(CXXFLAGS) -o $@ $(GUI_OBJ) $(LDLIBS) $(SSL_LIBS) -lbe -lbnetapi -ltracker -lqrencode -llocalestub
 	rc -o $(GUI_BIN).rsrc LocalSend.rdef
 	xres -o $(GUI_BIN) $(GUI_BIN).rsrc
 	mimeset -f $(GUI_BIN)

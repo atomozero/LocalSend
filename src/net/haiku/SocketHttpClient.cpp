@@ -38,6 +38,8 @@ UrlEncode(const std::string& s)
 // Funzioni di I/O astratte: socket nudo o SSL.
 typedef std::function<ssize_t(char*, size_t)> ReadFn;
 typedef std::function<bool(const char*, size_t)> WriteFn;
+// Destinazione del body di una risposta 2xx, a blocchi (vedi GetToFile).
+typedef std::function<bool(const char*, size_t)> BodySink;
 
 
 namespace {
@@ -80,8 +82,12 @@ ToLower(std::string s)
 }
 
 
+// Legge la risposta. Con 'sink' (opzionale) il body di una risposta 2xx
+// non resta in resp.body ma passa a sink: a blocchi se c'e'
+// Content-Length, altrimenti in un colpo solo a lettura finita. Se il
+// sink fallisce o il body e' incompleto, status = 0.
 HttpResponse
-ReadResponse(const ReadFn& readFn)
+ReadResponse(const ReadFn& readFn, const BodySink* sink = nullptr)
 {
 	HttpResponse resp;
 	std::string buf;
@@ -141,6 +147,34 @@ ReadResponse(const ReadFn& readFn)
 		}
 	}
 
+	// Body in streaming verso il sink: caso normale (Content-Length).
+	if (sink != nullptr && resp.IsOk() && contentLength >= 0 && !chunked) {
+		long long got = static_cast<long long>(body.size());
+		if (got > contentLength)
+			got = contentLength;
+		if (got > 0 && !(*sink)(body.data(), static_cast<size_t>(got))) {
+			resp.status = 0;
+			return resp;
+		}
+		body.clear();
+		while (got < contentLength) {
+			size_t want = sizeof(tmp);
+			if (static_cast<long long>(want) > contentLength - got)
+				want = static_cast<size_t>(contentLength - got);
+			ssize_t n = readFn(tmp, want);
+			if (n <= 0)
+				break;
+			if (!(*sink)(tmp, static_cast<size_t>(n))) {
+				resp.status = 0;
+				return resp;
+			}
+			got += n;
+		}
+		if (got < contentLength)
+			resp.status = 0; // connessione chiusa prima della fine
+		return resp;
+	}
+
 	// Body: leggi tutto il raw rimanente, poi decodifica se chunked.
 	auto readRemaining = [&](long long limit) {
 		if (limit >= 0) {
@@ -185,6 +219,11 @@ ReadResponse(const ReadFn& readFn)
 		readRemaining(-1);
 	}
 
+	if (sink != nullptr && resp.IsOk()) {
+		if (!(*sink)(body.data(), body.size()))
+			resp.status = 0;
+		return resp;
+	}
 	resp.body = std::move(body);
 	return resp;
 }
@@ -244,6 +283,33 @@ HttpResponse
 SocketHttpClient::Get(const std::string& host, int port,
 	const std::string& path)
 {
+	return _Get(host, port, path, nullptr);
+}
+
+
+HttpResponse
+SocketHttpClient::GetToFile(const std::string& host, int port,
+	const std::string& path, const std::string& filePath)
+{
+	FILE* out = fopen(filePath.c_str(), "wb");
+	if (out == nullptr)
+		return HttpResponse();
+	BodySink sink = [out](const char* data, size_t len) -> bool {
+		return len == 0 || fwrite(data, 1, len, out) == len;
+	};
+	HttpResponse resp = _Get(host, port, path, &sink);
+	if (fclose(out) != 0)
+		resp.status = 0;
+	if (!resp.IsOk())
+		remove(filePath.c_str());
+	return resp;
+}
+
+
+HttpResponse
+SocketHttpClient::_Get(const std::string& host, int port,
+	const std::string& path, const BodySink* sink)
+{
 	HttpResponse fail;
 	int fd = ConnectTo(host, port);
 	if (fd < 0)
@@ -301,7 +367,7 @@ SocketHttpClient::Get(const std::string& host, int port,
 		"\r\n",
 		path.c_str(), host.c_str(), port);
 	bool okHead = writeFn(head, strlen(head));
-	HttpResponse resp = okHead ? ReadResponse(readFn) : fail;
+	HttpResponse resp = okHead ? ReadResponse(readFn, sink) : fail;
 
 	if (ssl) {
 		SSL_shutdown(ssl);

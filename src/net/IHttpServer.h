@@ -18,7 +18,8 @@ struct HttpRequest {
 	std::string path;                           // solo il path, senza query
 	std::map<std::string, std::string> query;   // chiavi/valori decodificati
 	std::map<std::string, std::string> headers; // chiavi in minuscolo
-	std::string body;
+	std::string body;     // vuoto per le route in streaming (RouteStream)
+	long long contentLength = 0; // dall'header Content-Length (0 se assente)
 	// Indirizzo IP del client (es. "192.168.1.42"). Serve al handler di
 	// /api/localsend/v2/register per aggiungere il peer al proprio elenco:
 	// il payload della POST non contiene l'IP del mittente (spesso il peer
@@ -39,16 +40,30 @@ struct HttpServerResponse {
 	std::string contentType = "application/json";
 	std::string body;
 	std::string extraHeaders; // header aggiuntivi (es. Content-Disposition)
+	// Se non vuoto, il corpo e' il contenuto di questo file, inviato a
+	// blocchi dal server (al posto di 'body'): un file grande non passa
+	// mai interamente dalla memoria. File illeggibile -> 404.
+	std::string bodyFile;
 
 	static HttpServerResponse Json(int status, const std::string& body)
 	{
-		return HttpServerResponse{status, "application/json", body, ""};
+		return HttpServerResponse{status, "application/json", body, "", ""};
 	}
 	static HttpServerResponse Empty(int status)
 	{
-		return HttpServerResponse{status, "text/plain", "", ""};
+		return HttpServerResponse{status, "text/plain", "", "", ""};
+	}
+	static HttpServerResponse File(const std::string& path,
+		const std::string& contentType, const std::string& extraHeaders)
+	{
+		return HttpServerResponse{200, contentType, "", extraHeaders, path};
 	}
 };
+
+// Lettura del body in streaming: riempie 'buf' con al massimo 'len' byte e
+// ritorna quanti ne ha letti, 0 a body completo, -1 se la connessione si
+// interrompe prima di Content-Length.
+typedef std::function<long long(char* buf, size_t len)> BodyReader;
 
 class IHttpServer {
 public:
@@ -59,6 +74,14 @@ public:
 	// Registra un handler per (metodo, path). Il path NON include la query.
 	virtual void Route(const std::string& method, const std::string& path,
 		Handler handler) = 0;
+
+	// Come Route, ma il body NON viene letto in anticipo: l'handler lo
+	// consuma a blocchi con il BodyReader (es. un upload scritto
+	// direttamente su disco). Puo' rispondere anche senza leggerlo.
+	typedef std::function<HttpServerResponse(const HttpRequest&,
+		const BodyReader&)> StreamHandler;
+	virtual void RouteStream(const std::string& method,
+		const std::string& path, StreamHandler handler) = 0;
 
 	// Prepara l'ascolto sulla porta (socket/bind/listen). Ritorna false se il
 	// bind fallisce (es. porta occupata). Non blocca.

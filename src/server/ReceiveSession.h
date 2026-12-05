@@ -75,6 +75,9 @@ public:
 
 	const std::string& SessionId() const { return fSessionId; }
 
+	// Chi ha aperto la sessione corrente (blocco "info" del prepare-upload).
+	const DeviceInfo& Sender() const { return fSender; }
+
 	// Metadati del file accettato (nome, size, tipo), o nullptr se assente.
 	const FileMetadata* File(const std::string& fileId) const;
 
@@ -89,6 +92,7 @@ private:
 	bool fActive = false;
 	std::string fSessionId;
 	std::string fSenderHost; // IP del mittente legato alla sessione (vuoto = no)
+	DeviceInfo fSender;
 	std::map<std::string, Entry> fEntries; // fileId -> stato
 };
 

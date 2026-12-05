@@ -56,6 +56,13 @@ public:
 	// forzare le risposte unicast immediate dai peer gia' attivi.
 	void TriggerBurst();
 
+	// La rete e' cambiata (interfaccia aggiunta/rimossa, nuovo indirizzo,
+	// cavo ricollegato...): il thread chiude il socket, lo riapre
+	// sull'interfaccia attuale (riaggancio al gruppo multicast) e si
+	// riannuncia subito. Chiamato dall'app sui messaggi B_NETWORK_MONITOR.
+	// Thread-safe; piu' richieste ravvicinate valgono come una.
+	void Reconnect();
+
 	// Aggiorna a caldo la parte "bacheca" del DeviceInfo annunciato
 	// (boardRev + flag download). Thread-safe: il prossimo annuncio
 	// (tick periodico o TriggerBurst) esce gia' con i valori nuovi.
@@ -75,10 +82,19 @@ private:
 	// via SetBoard mentre il thread invia).
 	std::string _AnnounceJson(bool announce);
 
+	// Chiude il socket corrente e ne apre uno nuovo (ritentando finche'
+	// la rete non e' pronta o finche' Stop). Solo dal thread Run.
+	void _ReopenSocket();
+
 	std::mutex fInfoMtx;
 	DeviceInfo fInfo;
+	// fFd e' scritto dal thread Run (apertura/riapertura) e letto da
+	// TriggerBurst su altri thread: fFdMtx protegge il cambio di socket,
+	// cosi' TriggerBurst non scrive mai su un descrittore gia' chiuso.
+	std::mutex fFdMtx;
 	int fFd;
 	std::atomic<bool> fRunning;
+	std::atomic<bool> fReconnect;
 	std::thread fThread;
 	PeerHeardCallback fPeerCb;
 };

@@ -29,6 +29,8 @@ public:
 
 	void Route(const std::string& method, const std::string& path,
 		Handler handler) override;
+	void RouteStream(const std::string& method, const std::string& path,
+		StreamHandler handler) override;
 	bool Start(int port) override;
 	void Run() override;
 	void Stop() override;
@@ -41,6 +43,7 @@ private:
 	void* fSslCtx = nullptr;
 	BodyProgressFn fBodyProgress;
 	std::map<std::string, Handler> fRoutes; // chiave: "METODO PATH"
+	std::map<std::string, StreamHandler> fStreamRoutes; // idem
 };
 
 } // namespace LocalSend

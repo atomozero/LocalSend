@@ -40,6 +40,9 @@
 #include <PopUpMenu.h>
 #include <Path.h>
 #include <MessageRunner.h>
+#include <NodeMonitor.h>
+#include <Volume.h>
+#include <NetworkNotifications.h>
 #include <Region.h>
 #include <ScrollView.h>
 #include <SeparatorView.h>
@@ -54,6 +57,7 @@
 
 #include <OS.h>
 
+#include <csignal>
 #include <cstdio>
 #include <map>
 #include <mutex>
@@ -66,6 +70,7 @@
 #include <qrencode.h>
 
 #include "app/DeskbarItem.h"
+#include "app/SettingsPaths.h"
 #include "replicant/DesktopReplicant.h"
 #include "net/MulticastAnnouncer.h"
 #include "net/TlsContext.h"
@@ -84,6 +89,7 @@
 #define B_TRANSLATION_CONTEXT "LocalSend"
 #include "server/FileSink.h"
 #include "server/ReceiveSession.h"
+#include "server/UploadReceiver.h"
 
 using namespace LocalSend;
 
@@ -280,8 +286,11 @@ struct AppSettings {
 	}
 };
 
-static const char* kSettingsFile = "./localsend_settings";
-static const char* kHistoryFile = "./localsend_history";
+// File di stato in ~/config/settings/LocalSend (vedi SettingsPaths.h). Le
+// versioni fino alla 1.5.3 li scrivevano nella cartella corrente con il
+// prefisso "localsend_": LocalSendApp li migra al primo avvio.
+static const char* kSettingsFile = "settings";
+static const char* kHistoryFile = "history";
 static const int kMaxHistoryEntries = 30;
 
 
@@ -353,12 +362,12 @@ struct TransferHistory {
 	void Clear()
 	{
 		entries.clear();
-		remove(kHistoryFile);
+		remove(SettingsPath(kHistoryFile).c_str());
 	}
 
 	void Load()
 	{
-		FILE* f = fopen(kHistoryFile, "r");
+		FILE* f = fopen(SettingsPath(kHistoryFile).c_str(), "r");
 		if (!f)
 			return;
 		char line[1024];
@@ -388,7 +397,7 @@ struct TransferHistory {
 
 	void Save() const
 	{
-		FILE* f = fopen(kHistoryFile, "w");
+		FILE* f = fopen(SettingsPath(kHistoryFile).c_str(), "w");
 		if (!f)
 			return;
 		for (const auto& e : entries) {
@@ -403,7 +412,7 @@ struct TransferHistory {
 
 // --- Preferiti (dispositivi salvati) ----------------------------------------
 
-static const char* kFavoritesFile = "./localsend_favorites";
+static const char* kFavoritesFile = "favorites";
 
 struct Favorites {
 	// Fingerprint dei dispositivi preferiti.
@@ -440,7 +449,7 @@ struct Favorites {
 
 	void Load()
 	{
-		FILE* f = fopen(kFavoritesFile, "r");
+		FILE* f = fopen(SettingsPath(kFavoritesFile).c_str(), "r");
 		if (!f)
 			return;
 		char line[256];
@@ -457,7 +466,7 @@ struct Favorites {
 
 	void Save() const
 	{
-		FILE* f = fopen(kFavoritesFile, "w");
+		FILE* f = fopen(SettingsPath(kFavoritesFile).c_str(), "w");
 		if (!f)
 			return;
 		for (const auto& fp : fingerprints)
@@ -469,7 +478,7 @@ struct Favorites {
 
 // --- Contatti prioritari -----------------------------------------------------
 
-static const char* kPriorityFile = "./localsend_priority";
+static const char* kPriorityFile = "priority";
 
 // Cerchia ristretta e "profilata" che puo' vedere la bacheca quando la
 // visibilita' e' impostata su "solo contatti prioritari". Lista dedicata,
@@ -524,7 +533,7 @@ struct PriorityContacts {
 
 	void Load()
 	{
-		FILE* f = fopen(kPriorityFile, "r");
+		FILE* f = fopen(SettingsPath(kPriorityFile).c_str(), "r");
 		if (!f)
 			return;
 		char line[512];
@@ -552,7 +561,7 @@ struct PriorityContacts {
 
 	void Save() const
 	{
-		FILE* f = fopen(kPriorityFile, "w");
+		FILE* f = fopen(SettingsPath(kPriorityFile).c_str(), "w");
 		if (!f)
 			return;
 		for (const auto& c : contacts)
@@ -564,7 +573,7 @@ struct PriorityContacts {
 
 // --- Registro bacheca: file gia' scaricati -----------------------------------
 
-static const char* kBoardSeenFile = "./localsend_board_seen";
+static const char* kBoardSeenFile = "board_seen";
 
 // Ricorda quali file di bacheca remota sono gia' stati scaricati
 // (auto-download): il boardRev del peer cresce a ogni aggiunta e la lista
@@ -582,7 +591,7 @@ struct BoardSeen {
 
 	void Load()
 	{
-		FILE* f = fopen(kBoardSeenFile, "r");
+		FILE* f = fopen(SettingsPath(kBoardSeenFile).c_str(), "r");
 		if (!f)
 			return;
 		char line[512];
@@ -599,7 +608,7 @@ struct BoardSeen {
 
 	void Save() const
 	{
-		FILE* f = fopen(kBoardSeenFile, "w");
+		FILE* f = fopen(SettingsPath(kBoardSeenFile).c_str(), "w");
 		if (!f)
 			return;
 		for (const auto& k : keys)
@@ -1893,7 +1902,7 @@ public:
 				// se questo flag e' true.
 				if (fSettings->deskbarItem != installed) {
 					fSettings->deskbarItem = installed;
-					fSettings->Save(kSettingsFile);
+					fSettings->Save(SettingsPath(kSettingsFile));
 				}
 				// Autostart al login agganciato al replicant: per essere
 				// "tray app" davvero, l'app deve partire da sola al boot
@@ -1951,7 +1960,7 @@ public:
 						idx = 0;
 					fSettings->boardVisibility = idx;
 				}
-				fSettings->Save(kSettingsFile);
+				fSettings->Save(SettingsPath(kSettingsFile));
 
 				// Notifica la finestra principale.
 				fTarget->PostMessage(new BMessage(kMsgSettingsSave));
@@ -2875,6 +2884,11 @@ private:
 	// Dopo ogni mutazione della bacheca (UI-thread): bump di fBoardRev
 	// e notifica all'app (annuncio multicast + replicant iscritti).
 	void _BoardChanged();
+	// Riallinea il node monitor ai file in bacheca (UI-thread).
+	void _WatchBoardFiles();
+	// Un file in bacheca e' stato rinominato, spostato o cancellato
+	// (messaggio B_NODE_MONITOR, UI-thread).
+	void _BoardNodeChanged(BMessage* msg);
 	// Posta all'app il conteggio peer online / preferiti online (UI-thread).
 	void _PostPeerStats();
 	// Manda lo snapshot dei contatti prioritari alla finestra di gestione,
@@ -2935,6 +2949,10 @@ private:
 	std::thread fDownloadThread;
 	std::mutex fSharedMtx;
 	std::vector<std::string> fSharedFiles; // path dei file in bacheca
+	// Node monitor sui file in bacheca: nodo -> path attuale. Se un file
+	// viene rinominato o spostato la bacheca segue il nuovo path; se viene
+	// cancellato o messo nel Cestino esce dalla bacheca. Solo UI-thread.
+	std::map<node_ref, std::string> fBoardNodes;
 	bool fDownloadActive = false;
 	int fBoardRev = 0; // revisione bacheca, annunciata via multicast
 
@@ -3108,6 +3126,7 @@ MainWindow::MainWindow(DeviceInfo* info, AppSettings* settings)
 
 MainWindow::~MainWindow()
 {
+	stop_watching(this); // node monitor della bacheca
 	delete fPruneRunner;
 	delete fProbeRunner;
 	StopServer();
@@ -3268,8 +3287,10 @@ MainWindow::StartServer(void* sslCtx)
 				out.result.fileTokens).Dump());
 	});
 
-	// Route: upload.
-	fServer.Route("POST", kApiUpload, [this](const HttpRequest& req) {
+	// Route: upload. In streaming: i byte vanno dal socket al disco a
+	// blocchi, cosi' un file di qualche GB non passa dalla memoria.
+	fServer.RouteStream("POST", kApiUpload,
+		[this](const HttpRequest& req, const BodyReader& read) {
 		std::string sessionId = req.Query("sessionId");
 		std::string fileId = req.Query("fileId");
 		std::string token = req.Query("token");
@@ -3282,22 +3303,21 @@ MainWindow::StartServer(void* sslCtx)
 			return HttpServerResponse::Empty(check);
 
 		const FileMetadata* meta = fSession.File(fileId);
-		std::string name = meta ? meta->fileName : fileId;
-		std::string mimeType = meta ? meta->fileType : "";
+		if (meta == nullptr)
+			return HttpServerResponse::Empty(403);
+		std::string name = meta->fileName;
+		std::string mimeType = meta->fileType;
 
-		// Verifica integrita': se il mittente ha dichiarato uno sha256, i byte
-		// ricevuti devono corrispondervi, altrimenti scartiamo (niente file
-		// corrotti su disco) e rispondiamo 422 (protocollo v2.2).
-		if (meta && !meta->sha256.empty()
-				&& !Sha256Equal(meta->sha256, Sha256Hex(req.body))) {
-			fprintf(stderr, "sha256 non corrisponde per %s: scartato\n",
-				name.c_str());
-			return HttpServerResponse::Empty(422);
+		// Integrita' (sha256 -> 422), data originale e attributi BFS sono
+		// gestiti da ReceiveUpload.
+		UploadOutcome up = ReceiveUpload(fSink, *meta, fSession.Sender(),
+			req.contentLength, read);
+		if (up.status != 200) {
+			fprintf(stderr, "upload di %s non salvato: %s\n", name.c_str(),
+				up.error.c_str());
+			return HttpServerResponse::Empty(up.status);
 		}
-
-		std::string outPath, werr;
-		if (!fSink.Save(name, req.body, mimeType, &outPath, &werr))
-			return HttpServerResponse::Empty(500);
+		const std::string& outPath = up.path;
 
 		fSession.MarkReceived(fileId);
 		fRecvDone++;
@@ -3313,14 +3333,21 @@ MainWindow::StartServer(void* sslCtx)
 			PostMessage(&prog);
 		}
 
-		bool isTextMsg = (mimeType == "text/plain"
-			&& req.body.size() < 10240);
+		bool isTextMsg = (mimeType == "text/plain" && up.bytes < 10240);
 
 		if (isTextMsg) {
 			// Messaggio di testo: mostra solo il dialogo, niente
-			// notifica "file ricevuto".
+			// notifica "file ricevuto". Il testo e' piccolo (< 10 KB):
+			// si rilegge dal file appena salvato.
+			std::string text;
+			if (FILE* tf = fopen(outPath.c_str(), "rb")) {
+				char tbuf[10240];
+				size_t tn = fread(tbuf, 1, sizeof(tbuf), tf);
+				text.assign(tbuf, tn);
+				fclose(tf);
+			}
 			BMessage tmsg(kMsgTextReceived);
-			tmsg.AddString("text", req.body.c_str());
+			tmsg.AddString("text", text.c_str());
 			tmsg.AddString("sender", fLastSenderAlias.c_str());
 			PostMessage(&tmsg);
 		} else {
@@ -3328,13 +3355,13 @@ MainWindow::StartServer(void* sslCtx)
 			BMessage msg(kMsgFileReceived);
 			msg.AddString("name", name.c_str());
 			msg.AddString("path", outPath.c_str());
-			msg.AddInt64("size", static_cast<int64>(req.body.size()));
+			msg.AddInt64("size", static_cast<int64>(up.bytes));
 			PostMessage(&msg);
 		}
 
 		// Cronologia per entrambi.
 		fHistory.Add(false, name, fLastSenderAlias,
-			static_cast<long long>(req.body.size()));
+			static_cast<long long>(up.bytes));
 
 		if (fSession.IsComplete()) {
 			fSession.Reset();
@@ -4363,33 +4390,18 @@ MainWindow::MessageReceived(BMessage* msg)
 				std::string path = std::string(kApiDownload)
 					+ "?sessionId=board&fileId=" + UrlEncode(id)
 					+ "&fingerprint=" + UrlEncode(myFp);
-				HttpResponse resp = http.Get(h, kDownloadPort, path);
-
-				bool ok = resp.IsOk();
+				// Evita di sovrascrivere: suffisso numerico.
 				std::string finalName = name;
 				std::string full = destDir + "/" + finalName;
-				if (ok) {
-					// Evita di sovrascrivere: suffisso numerico.
-					int n = 2;
-					while (true) {
-						FILE* probe = fopen(full.c_str(), "rb");
-						if (!probe)
-							break;
-						fclose(probe);
-						finalName = name + " (" + std::to_string(n)
-							+ ")";
-						full = destDir + "/" + finalName;
-						n++;
-					}
-					FILE* out = fopen(full.c_str(), "wb");
-					if (out) {
-						fwrite(resp.body.data(), 1, resp.body.size(),
-							out);
-						fclose(out);
-					} else {
-						ok = false;
-					}
+				for (int n = 2; access(full.c_str(), F_OK) == 0; n++) {
+					finalName = name + " (" + std::to_string(n) + ")";
+					full = destDir + "/" + finalName;
 				}
+				// Download scritto su disco a blocchi (niente copia in
+				// memoria); su errore GetToFile cancella il file parziale.
+				HttpResponse resp = http.GetToFile(h, kDownloadPort, path,
+					full);
+				bool ok = resp.IsOk();
 
 				BMessage done(kMsgBoardDownloadDone);
 				done.AddBool("ok", ok);
@@ -4605,6 +4617,10 @@ MainWindow::MessageReceived(BMessage* msg)
 
 			break;
 		}
+
+		case B_NODE_MONITOR:
+			_BoardNodeChanged(msg);
+			break;
 
 		default:
 			BWindow::MessageReceived(msg);
@@ -4984,7 +5000,7 @@ MainWindow::StartDownloadServer(const std::vector<std::string>& files,
 		}
 		html << "</body></html>";
 		return HttpServerResponse{200, "text/html; charset=utf-8",
-			html.String(), ""};
+			html.String(), "", ""};
 	});
 
 	// Download del file (link della pagina HTML: id = indice).
@@ -5195,8 +5211,8 @@ MainWindow::AddToBoard(const std::vector<std::string>& paths)
 HttpServerResponse
 MainWindow::_ServeSharedFile(int id)
 {
-	// Copia il path sotto lock, poi leggi il file fuori dal lock: il
-	// fread di un file grosso non deve bloccare le mutazioni della bacheca.
+	// Copia il path sotto lock: il server invia poi il file dal disco a
+	// blocchi, fuori dal lock e senza caricarlo in memoria.
 	std::string path;
 	{
 		std::lock_guard<std::mutex> lock(fSharedMtx);
@@ -5205,29 +5221,14 @@ MainWindow::_ServeSharedFile(int id)
 		path = fSharedFiles[id];
 	}
 
-	FILE* f = fopen(path.c_str(), "rb");
-	if (!f)
-		return HttpServerResponse::Empty(404);
-	fseek(f, 0, SEEK_END);
-	long size = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	std::string body(size, '\0');
-	fread(&body[0], 1, size, f);
-	fclose(f);
-
 	// Nome file per il Content-Disposition.
 	std::string name = path;
 	size_t slash = name.find_last_of('/');
 	if (slash != std::string::npos)
 		name = name.substr(slash + 1);
 
-	HttpServerResponse resp;
-	resp.status = 200;
-	resp.contentType = "application/octet-stream";
-	resp.extraHeaders = "Content-Disposition: attachment; filename=\""
-		+ name + "\"\r\n";
-	resp.body = std::move(body);
-	return resp;
+	return HttpServerResponse::File(path, "application/octet-stream",
+		"Content-Disposition: attachment; filename=\"" + name + "\"\r\n");
 }
 
 
@@ -5240,6 +5241,7 @@ MainWindow::_BoardChanged()
 		count = (int)fSharedFiles.size();
 	}
 	fBoardRev++;
+	_WatchBoardFiles();
 
 	BMessage m(kMsgBoardChanged);
 	m.AddInt32("rev", fBoardRev);
@@ -5248,6 +5250,101 @@ MainWindow::_BoardChanged()
 	be_app->PostMessage(&m);
 
 	_PushBoardData();
+}
+
+
+void
+MainWindow::_WatchBoardFiles()
+{
+	// Il node monitor della finestra serve solo alla bacheca: si riparte
+	// da zero e si osserva ogni file attualmente pubblicato.
+	stop_watching(this);
+	fBoardNodes.clear();
+
+	std::vector<std::string> paths;
+	{
+		std::lock_guard<std::mutex> lock(fSharedMtx);
+		paths = fSharedFiles;
+	}
+	for (const auto& p : paths) {
+		BEntry entry(p.c_str());
+		node_ref nref;
+		if (entry.GetNodeRef(&nref) != B_OK)
+			continue;
+		if (watch_node(&nref, B_WATCH_NAME, this) == B_OK)
+			fBoardNodes[nref] = p;
+	}
+}
+
+
+void
+MainWindow::_BoardNodeChanged(BMessage* msg)
+{
+	int32 opcode;
+	int32 device;
+	int64 node;
+	if (msg->FindInt32("opcode", &opcode) != B_OK
+			|| msg->FindInt32("device", &device) != B_OK
+			|| msg->FindInt64("node", &node) != B_OK)
+		return;
+	auto it = fBoardNodes.find(node_ref(device, node));
+	if (it == fBoardNodes.end())
+		return;
+	std::string oldPath = it->second;
+
+	// Nuovo path: vuoto = il file esce dalla bacheca.
+	std::string newPath;
+	if (opcode == B_ENTRY_MOVED) {
+		int64 toDir;
+		const char* name;
+		if (msg->FindInt64("to directory", &toDir) == B_OK
+				&& msg->FindString("name", &name) == B_OK) {
+			entry_ref ref(device, toDir, name);
+			BPath moved(&ref);
+			if (moved.InitCheck() == B_OK) {
+				std::string movedPath = moved.Path();
+				BPath trash;
+				BVolume volume(device);
+				bool inTrash = false;
+				if (find_directory(B_TRASH_DIRECTORY, &trash, false,
+						&volume) == B_OK) {
+					std::string trashDir = std::string(trash.Path()) + "/";
+					inTrash = movedPath.compare(0, trashDir.size(),
+						trashDir) == 0;
+				}
+				if (!inTrash)
+					newPath = movedPath;
+			}
+		}
+	} else if (opcode == B_ENTRY_REMOVED) {
+		// Molte app salvano scrivendo un file nuovo e rinominandolo sopra
+		// il vecchio: il nodo osservato sparisce ma il path esiste ancora.
+		// In quel caso il file resta in bacheca: basta osservare il nodo
+		// nuovo.
+		if (BEntry(oldPath.c_str()).Exists()) {
+			_WatchBoardFiles();
+			return;
+		}
+	} else {
+		return;
+	}
+
+	bool changed = false;
+	{
+		std::lock_guard<std::mutex> lock(fSharedMtx);
+		for (auto s = fSharedFiles.begin(); s != fSharedFiles.end(); ++s) {
+			if (*s != oldPath)
+				continue;
+			if (newPath.empty())
+				fSharedFiles.erase(s);
+			else
+				*s = newPath;
+			changed = true;
+			break;
+		}
+	}
+	if (changed)
+		_BoardChanged(); // ricostruisce anche fBoardNodes
 }
 
 
@@ -5413,11 +5510,23 @@ LocalSendApp::LocalSendApp()
 	fAnnouncer(nullptr),
 	fWindow(nullptr)
 {
+	// Migrazione dalla 1.5.3 e precedenti: i file di stato stavano nella
+	// cartella corrente, ora in ~/config/settings/LocalSend.
+	static const char* kLegacy[][2] = {
+		{"localsend_settings", kSettingsFile},
+		{"localsend_history", kHistoryFile},
+		{"localsend_favorites", kFavoritesFile},
+		{"localsend_priority", kPriorityFile},
+		{"localsend_board_seen", kBoardSeenFile},
+	};
+	for (const auto& entry : kLegacy)
+		MigrateLegacyFile(entry[0], entry[1]);
+
 	// Primo avvio (nessun file settings): assegna un nome a tema Haiku/BeOS
 	// e persistilo subito, cosi' resta stabile ai riavvii successivi.
-	if (!fSettings.Load(kSettingsFile)) {
+	if (!fSettings.Load(SettingsPath(kSettingsFile))) {
 		fSettings.alias = GenerateRandomAlias();
-		fSettings.Save(kSettingsFile);
+		fSettings.Save(SettingsPath(kSettingsFile));
 	}
 	// Il vecchio default relativo "./ricevuti" (mai cambiato dall'utente)
 	// dipendeva dalla CWD: al boot/Deskbar i file finivano in posti
@@ -5434,10 +5543,14 @@ LocalSendApp::LocalSendApp()
 		if (find_directory(B_USER_DIRECTORY, &home) == B_OK
 				&& home.Path() != NULL) {
 			fSettings.destDir = std::string(home.Path()) + "/" + rel;
-			fSettings.Save(kSettingsFile);
+			fSettings.Save(SettingsPath(kSettingsFile));
 		}
 	}
-	fTls = CreateSelfSignedTls("localsend");
+	// Identita' TLS persistente: il fingerprint resta lo stesso tra un
+	// avvio e l'altro, cosi' preferiti e contatti prioritari degli altri
+	// peer continuano a riconoscerci.
+	fTls = LoadOrCreateTls(SettingsPath(kTlsKeyFile),
+		SettingsPath(kTlsCertFile), "localsend");
 
 	fInfo.alias = fSettings.alias;
 	fInfo.port = fSettings.port;
@@ -5460,6 +5573,7 @@ LocalSendApp::QuitRequested()
 	// dell'announcer invoca una callback che tocca fWindow, quindi va
 	// spento (join) mentre la window e' ancora viva, per evitare la
 	// dereferenziazione di un puntatore penzolante in chiusura.
+	stop_watching_network(this);
 	if (fAnnouncer != nullptr)
 		fAnnouncer->Stop();
 	return BApplication::QuitRequested();
@@ -5510,6 +5624,13 @@ LocalSendApp::ReadyToRun()
 			fWindowMsgr.SendMessage(&m);
 		});
 	fAnnouncer->Start();
+
+	// Cambi di rete (interfaccia aggiunta/rimossa, nuovo indirizzo, cavo o
+	// Wi-Fi ricollegati): arrivano come B_NETWORK_MONITOR, vedi
+	// MessageReceived. Senza, dopo un cambio di rete il socket multicast
+	// poteva restare agganciato all'interfaccia vecchia.
+	start_watching_network(B_WATCH_NETWORK_INTERFACE_CHANGES
+		| B_WATCH_NETWORK_LINK_CHANGES, this);
 
 	// Ripristino del replicant Deskbar: la Deskbar non sempre rigenera lo
 	// shelf al reboot, quindi se l'utente l'aveva installato (flag in
@@ -5624,6 +5745,17 @@ LocalSendApp::MessageReceived(BMessage* msg)
 				fAnnouncer->TriggerBurst();
 			}
 			_BroadcastState();
+			return;
+		}
+
+		case B_NETWORK_MONITOR:
+		{
+			// Rete cambiata: riapri il socket multicast sull'interfaccia
+			// attuale e riannunciati; la finestra risonda via HTTP i peer
+			// noti, cosi' la lista si riallinea subito.
+			if (fAnnouncer != nullptr)
+				fAnnouncer->Reconnect();
+			fWindowMsgr.SendMessage(kMsgProbePeers);
 			return;
 		}
 
@@ -5760,6 +5892,11 @@ LocalSendApp::RefsReceived(BMessage* msg)
 int
 main(int argc, char** argv)
 {
+	// Un peer o un browser che chiude a meta' trasferimento non deve
+	// terminare l'app: send() su un socket chiuso torna errore invece di
+	// sollevare SIGPIPE.
+	signal(SIGPIPE, SIG_IGN);
+
 	bool startHidden = false;
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--background") == 0)

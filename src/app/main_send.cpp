@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "app/SettingsPaths.h"
 #include "client/FileSource.h"
 #include "client/UploadSession.h"
 #include "net/haiku/SocketHttpClient.h"
@@ -100,12 +101,14 @@ main(int argc, char** argv)
 		files.push_back(m);
 	}
 
-	// Identita' del device: fingerprint persistente accanto all'eseguibile.
+	// Identita' del device: fingerprint persistente nella cartella
+	// impostazioni (fino alla 1.5.3 stava nella cartella corrente).
 	DeviceInfo info;
 	info.alias = alias;
 	info.port = kDefaultPort;
 	info.protocol = "http";
-	info.fingerprint = LoadOrCreateFingerprint("./localsend_fingerprint");
+	MigrateLegacyFile("localsend_fingerprint", "fingerprint");
+	info.fingerprint = LoadOrCreateFingerprint(SettingsPath("fingerprint"));
 
 	printf("Mittente: %s (fp %.8s...)\n", info.alias.c_str(),
 		info.fingerprint.c_str());

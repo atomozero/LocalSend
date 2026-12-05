@@ -263,6 +263,42 @@ TestUploadStatus()
 
 
 static void
+TestSessionSender()
+{
+	std::printf("ReceiveSession: mittente della sessione...\n");
+	IncomingPrepareUpload req = ParsePrepareUploadRequest(MakeRequestBody());
+	ReceiveSession s(Counter());
+	s.Prepare(req);
+	CHECK(s.Sender().alias == "iPhone di Andrea");
+	CHECK(s.Sender().fingerprint == "abc123");
+	s.Reset();
+	CHECK(s.Sender().fingerprint.empty());
+}
+
+
+static void
+TestIso8601()
+{
+	std::printf("ParseIso8601...\n");
+	long long t = 0;
+	CHECK(ParseIso8601("1970-01-01T00:00:00Z", &t) && t == 0);
+	CHECK(ParseIso8601("2021-01-01T12:34:56Z", &t) && t == 1609504496);
+	// Frazioni di secondo (formato dell'app ufficiale) ignorate.
+	CHECK(ParseIso8601("2021-01-01T12:34:56.789Z", &t) && t == 1609504496);
+	// Fuso esplicito, con e senza ':'.
+	CHECK(ParseIso8601("2021-01-01T13:34:56+01:00", &t) && t == 1609504496);
+	CHECK(ParseIso8601("2021-01-01T07:34:56-0500", &t) && t == 1609504496);
+	// Senza fuso: UTC.
+	CHECK(ParseIso8601("2021-01-01T12:34:56", &t) && t == 1609504496);
+	CHECK(ParseIso8601("2024-02-29T23:59:59Z", &t) && t == 1709251199);
+	CHECK(!ParseIso8601("", &t));
+	CHECK(!ParseIso8601("2021-13-01T00:00:00Z", &t));
+	CHECK(!ParseIso8601("2021-01-01 12:34:56", &t));
+	CHECK(!ParseIso8601("2021-01-01T12:34:56Q", &t));
+}
+
+
+static void
 TestQueryParsing()
 {
 	std::printf("ParseQuery / UrlDecode...\n");
@@ -295,6 +331,8 @@ main()
 	TestSessionIpBinding();
 	TestDownloadAccess();
 	TestUploadStatus();
+	TestSessionSender();
+	TestIso8601();
 	TestQueryParsing();
 
 	if (gFailures == 0) {

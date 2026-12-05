@@ -19,6 +19,7 @@
 #include <cstring>
 #include <string>
 
+#include "app/SettingsPaths.h"
 #include "net/MulticastAnnouncer.h"
 #include "net/TlsContext.h"
 #include "net/haiku/SocketHttpServer.h"
@@ -27,6 +28,7 @@
 #include "protocol/Models.h"
 #include "server/FileSink.h"
 #include "server/ReceiveSession.h"
+#include "server/UploadReceiver.h"
 
 using namespace LocalSend;
 
@@ -112,7 +114,10 @@ main(int argc, char** argv)
 	}
 
 	// Certificato TLS self-signed (HTTPS richiesto dai client moderni).
-	TlsIdentity tls = CreateSelfSignedTls("localsend");
+	// Identita' persistente in ~/config/settings/LocalSend, la stessa della
+	// GUI: il fingerprint non cambia tra un avvio e l'altro.
+	TlsIdentity tls = LoadOrCreateTls(SettingsPath(kTlsKeyFile),
+		SettingsPath(kTlsCertFile), "localsend");
 	if (!tls.ctx) {
 		fprintf(stderr, "impossibile creare il certificato TLS\n");
 		return 1;
@@ -206,8 +211,10 @@ main(int argc, char** argv)
 				out.result.fileTokens).Dump());
 	});
 
-	// 2) upload: valida token, scrivi i byte su disco, segna come ricevuto.
-	server.Route("POST", kApiUpload, [&](const HttpRequest& req) {
+	// 2) upload: valida token, scrivi i byte su disco a blocchi, segna come
+	// ricevuto. In streaming: il file non passa mai interamente dalla RAM.
+	server.RouteStream("POST", kApiUpload,
+		[&](const HttpRequest& req, const BodyReader& read) {
 		std::string sessionId = req.Query("sessionId");
 		std::string fileId = req.Query("fileId");
 		std::string token = req.Query("token");
@@ -220,28 +227,21 @@ main(int argc, char** argv)
 			return HttpServerResponse::Empty(check);
 
 		const FileMetadata* meta = session.File(fileId);
-		std::string name = meta ? meta->fileName : fileId;
-		std::string mimeType = meta ? meta->fileType : "";
+		if (meta == nullptr)
+			return HttpServerResponse::Empty(403);
 
-		// Verifica integrita' contro lo sha256 dichiarato (se presente):
-		// mismatch -> 422 (protocollo v2.2).
-		if (meta && !meta->sha256.empty()
-				&& !Sha256Equal(meta->sha256, Sha256Hex(req.body))) {
-			fprintf(stderr, "sha256 non corrisponde (%s): scartato\n",
-				name.c_str());
-			return HttpServerResponse::Empty(422);
+		// sha256 errato -> 422 (protocollo v2.2), file scartato.
+		UploadOutcome up = ReceiveUpload(sink, *meta, session.Sender(),
+			req.contentLength, read);
+		if (up.status != 200) {
+			fprintf(stderr, "upload di %s non salvato: %s\n",
+				meta->fileName.c_str(), up.error.c_str());
+			return HttpServerResponse::Empty(up.status);
 		}
 
-		std::string outPath, werr;
-		if (!sink.Save(name, req.body, mimeType, &outPath, &werr)) {
-			fprintf(stderr, "scrittura fallita (%s): %s\n", name.c_str(),
-				werr.c_str());
-			return HttpServerResponse::Empty(500);
-		}
-
+		printf("  [RICEVUTO] %s -> %s (%lld byte)\n", meta->fileName.c_str(),
+			up.path.c_str(), up.bytes);
 		session.MarkReceived(fileId);
-		printf("  [RICEVUTO] %s -> %s (%zu byte)\n", name.c_str(),
-			outPath.c_str(), req.body.size());
 
 		if (session.IsComplete()) {
 			printf("Sessione completata: tutti i file ricevuti.\n");

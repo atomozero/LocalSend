@@ -29,6 +29,12 @@ public:
 	virtual HttpResponse Get(const std::string& host, int port,
 		const std::string& path) = 0;
 
+	// GET con body scritto direttamente in 'filePath' (creato o
+	// sovrascritto), a blocchi. Il file viene tenuto solo con risposta 2xx
+	// completa; altrimenti e' cancellato. In HttpResponse il body e' vuoto.
+	virtual HttpResponse GetToFile(const std::string& host, int port,
+		const std::string& path, const std::string& filePath) = 0;
+
 	// POST con body in memoria. 'path' include gia' l'eventuale query string.
 	virtual HttpResponse Post(const std::string& host, int port,
 		const std::string& path, const std::string& contentType,
