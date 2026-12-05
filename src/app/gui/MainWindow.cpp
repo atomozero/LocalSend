@@ -1174,7 +1174,7 @@ MainWindow::MessageReceived(BMessage* msg)
 		case kMsgAbout:
 		{
 			BAlert* alert = new BAlert("About LocalSend",
-				"LocalSend for Haiku v1.5.3\n\n"
+				"LocalSend for Haiku v1.6.0\n\n"
 				"Native LocalSend v2.2 client.\n"
 				"Share files over LAN with any device.\n\n"
 				"by atomozero\n"
