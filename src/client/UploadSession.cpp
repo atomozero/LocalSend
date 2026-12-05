@@ -126,9 +126,12 @@ UploadSession::Send(const std::string& host, int port,
 			sentBytes += t.file->size;
 		} else {
 			t.outcome.status = FileOutcome::Status::Error;
-			t.outcome.detail = up.status == 0
-				? "connessione/IO fallita"
-				: ("HTTP " + std::to_string(up.status));
+			if (up.status == 0)
+				t.outcome.detail = "connessione/IO fallita";
+			else if (up.status == 422)
+				t.outcome.detail = "HTTP 422 (checksum sha256 non valido)";
+			else
+				t.outcome.detail = "HTTP " + std::to_string(up.status);
 			anyError = true;
 		}
 	};

@@ -3274,13 +3274,12 @@ MainWindow::StartServer(void* sslCtx)
 		std::string fileId = req.Query("fileId");
 		std::string token = req.Query("token");
 
-		// Parametri obbligatori mancanti -> 400 (non 403).
-		if (sessionId.empty() || fileId.empty() || token.empty())
-			return HttpServerResponse::Empty(400);
-
-		if (!fSession.ValidateUpload(sessionId, fileId, token,
-				req.clientHost))
-			return HttpServerResponse::Empty(403);
+		// 400 parametri mancanti, 409 altra sessione in corso, 403 token/IP
+		// non validi (tabella errori di /upload, protocollo v2.2).
+		int check = fSession.UploadStatus(sessionId, fileId, token,
+			req.clientHost);
+		if (check != 0)
+			return HttpServerResponse::Empty(check);
 
 		const FileMetadata* meta = fSession.File(fileId);
 		std::string name = meta ? meta->fileName : fileId;
@@ -3288,18 +3287,12 @@ MainWindow::StartServer(void* sslCtx)
 
 		// Verifica integrita': se il mittente ha dichiarato uno sha256, i byte
 		// ricevuti devono corrispondervi, altrimenti scartiamo (niente file
-		// corrotti su disco). Confronto case-insensitive; sha256 vuoto = skip.
-		if (meta && !meta->sha256.empty()) {
-			std::string want = meta->sha256;
-			for (char& c : want) {
-				if (c >= 'A' && c <= 'Z')
-					c += 32;
-			}
-			if (Sha256Hex(req.body) != want) {
-				fprintf(stderr, "sha256 non corrisponde per %s: scartato\n",
-					name.c_str());
-				return HttpServerResponse::Empty(500);
-			}
+		// corrotti su disco) e rispondiamo 422 (protocollo v2.2).
+		if (meta && !meta->sha256.empty()
+				&& !Sha256Equal(meta->sha256, Sha256Hex(req.body))) {
+			fprintf(stderr, "sha256 non corrisponde per %s: scartato\n",
+				name.c_str());
+			return HttpServerResponse::Empty(422);
 		}
 
 		std::string outPath, werr;
@@ -3887,7 +3880,7 @@ MainWindow::MessageReceived(BMessage* msg)
 		{
 			BAlert* alert = new BAlert("About LocalSend",
 				"LocalSend for Haiku v1.5.2\n\n"
-				"Native LocalSend v2.1 client.\n"
+				"Native LocalSend v2.2 client.\n"
 				"Share files over LAN with any device.\n\n"
 				"by atomozero\n"
 				"https://github.com/atomozero/LocalSend\n\n"
@@ -5008,7 +5001,7 @@ MainWindow::StartDownloadServer(const std::vector<std::string>& files,
 		return HttpServerResponse::Json(200, _MyInfoJson());
 	});
 
-	// prepare-download conforme a LocalSend v2.1 ("download mode"): info del
+	// prepare-download conforme a LocalSend v2.2 ("download mode"): info del
 	// dispositivo + sessionId + mappa fileId -> metadati. E' l'endpoint che i
 	// peer (Fase 3) e i client ufficiali usano per sfogliare la bacheca.
 	// Accesso via identita' o ?pin= (gate -> 401 se il PIN e' richiesto/errato).
@@ -5036,7 +5029,7 @@ MainWindow::StartDownloadServer(const std::vector<std::string>& files,
 		return HttpServerResponse::Json(200, root.Dump());
 	});
 
-	// download conforme a LocalSend v2.1: fileId "file-N" -> indice N-1.
+	// download conforme a LocalSend v2.2: fileId "file-N" -> indice N-1.
 	fDownloadServer.Route("GET", kApiDownload,
 		[this](const HttpRequest& req) {
 		int gate = _BoardGate(req);

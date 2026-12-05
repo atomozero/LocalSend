@@ -49,6 +49,14 @@ public:
 	bool ValidateUpload(const std::string& sessionId, const std::string& fileId,
 		const std::string& token, const std::string& senderHost = "") const;
 
+	// Esito di una richiesta di upload come codice HTTP (protocollo v2.2):
+	//   0   = valida, procedi a ricevere i byte
+	//   400 = parametri obbligatori mancanti
+	//   409 = c'e' un'altra sessione in corso (sessionId diverso)
+	//   403 = token/fileId non validi, file gia' ricevuto o IP diverso
+	int UploadStatus(const std::string& sessionId, const std::string& fileId,
+		const std::string& token, const std::string& senderHost = "") const;
+
 	// Segna un file come ricevuto per intero. Ritorna false se sconosciuto.
 	bool MarkReceived(const std::string& fileId);
 
@@ -83,6 +91,12 @@ private:
 	std::string fSenderHost; // IP del mittente legato alla sessione (vuoto = no)
 	std::map<std::string, Entry> fEntries; // fileId -> stato
 };
+
+// Confronta lo sha256 dichiarato dal mittente nel prepare-upload con quello
+// calcolato sui byte ricevuti (hex minuscolo, come Sha256Hex). Il dichiarato
+// e' confrontato case-insensitive. Su false il ricevente risponde 422
+// (protocollo v2.2). Logica pura: l'hash lo calcola il chiamante.
+bool Sha256Equal(const std::string& declared, const std::string& actualHex);
 
 } // namespace LocalSend
 

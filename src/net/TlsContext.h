@@ -9,7 +9,7 @@ namespace LocalSend {
 
 // Identita' TLS: contesto OpenSSL + fingerprint SHA-256 del certificato.
 // Il fingerprint e' l'hash esadecimale del certificato in formato DER,
-// come definito dal protocollo LocalSend v2.1.
+// come definito dal protocollo LocalSend v2.2.
 struct TlsIdentity {
 	void* ctx;                  // SSL_CTX* (void* per evitare include OpenSSL)
 	std::string fingerprint;    // SHA-256 hex del certificato DER
@@ -24,7 +24,7 @@ void FreeTlsIdentity(TlsIdentity& identity);
 
 // SHA-256 di un buffer, come stringa esadecimale minuscola. Usato per il
 // fingerprint del certificato e per verificare l'integrita' dei file ricevuti
-// contro il campo "sha256" dei metadati (protocollo LocalSend v2.1).
+// contro il campo "sha256" dei metadati (protocollo LocalSend v2.2).
 std::string Sha256Hex(const std::string& data);
 
 } // namespace LocalSend

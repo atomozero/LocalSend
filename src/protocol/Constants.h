@@ -1,4 +1,4 @@
-// Costanti del protocollo LocalSend v2.1. Unico posto dove vivono porte e path.
+// Costanti del protocollo LocalSend v2.2. Unico posto dove vivono porte e path.
 // Condiviso tra mittente (L0) e ricevente (L1).
 #ifndef _LOCALSEND_CONSTANTS_H
 #define _LOCALSEND_CONSTANTS_H
@@ -7,7 +7,7 @@ namespace LocalSend {
 
 constexpr const char* kMulticastGroup	= "224.0.0.167";
 constexpr int		kDefaultPort		= 53317;
-constexpr const char* kProtocolVersion	= "2.1";
+constexpr const char* kProtocolVersion	= "2.2";
 
 // Marcatore (estensione Haiku) messo nel campo "app" dell'annuncio: permette
 // di riconoscere con certezza un peer che gira la nostra app. I client

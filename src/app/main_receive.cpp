@@ -212,30 +212,24 @@ main(int argc, char** argv)
 		std::string fileId = req.Query("fileId");
 		std::string token = req.Query("token");
 
-		// Parametri obbligatori mancanti -> 400.
-		if (sessionId.empty() || fileId.empty() || token.empty())
-			return HttpServerResponse::Empty(400);
-
-		if (!session.ValidateUpload(sessionId, fileId, token,
-				req.clientHost))
-			return HttpServerResponse::Empty(403);
+		// 400 parametri mancanti, 409 altra sessione in corso, 403 token/IP
+		// non validi (tabella errori di /upload, protocollo v2.2).
+		int check = session.UploadStatus(sessionId, fileId, token,
+			req.clientHost);
+		if (check != 0)
+			return HttpServerResponse::Empty(check);
 
 		const FileMetadata* meta = session.File(fileId);
 		std::string name = meta ? meta->fileName : fileId;
 		std::string mimeType = meta ? meta->fileType : "";
 
-		// Verifica integrita' contro lo sha256 dichiarato (se presente).
-		if (meta && !meta->sha256.empty()) {
-			std::string want = meta->sha256;
-			for (char& c : want) {
-				if (c >= 'A' && c <= 'Z')
-					c += 32;
-			}
-			if (Sha256Hex(req.body) != want) {
-				fprintf(stderr, "sha256 non corrisponde (%s): scartato\n",
-					name.c_str());
-				return HttpServerResponse::Empty(500);
-			}
+		// Verifica integrita' contro lo sha256 dichiarato (se presente):
+		// mismatch -> 422 (protocollo v2.2).
+		if (meta && !meta->sha256.empty()
+				&& !Sha256Equal(meta->sha256, Sha256Hex(req.body))) {
+			fprintf(stderr, "sha256 non corrisponde (%s): scartato\n",
+				name.c_str());
+			return HttpServerResponse::Empty(422);
 		}
 
 		std::string outPath, werr;

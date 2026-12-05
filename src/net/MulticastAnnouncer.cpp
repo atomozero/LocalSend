@@ -1,4 +1,4 @@
-// Annuncio e scoperta multicast UDP per LocalSend v2.1 (L2).
+// Annuncio e scoperta multicast UDP per LocalSend v2.2 (L2).
 
 #include "net/MulticastAnnouncer.h"
 

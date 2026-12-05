@@ -1,4 +1,4 @@
-// Annuncio e scoperta multicast UDP per LocalSend v2.1 (L2).
+// Annuncio e scoperta multicast UDP per LocalSend v2.2 (L2).
 // Un thread in background invia periodicamente il DeviceInfo al gruppo
 // multicast 224.0.0.167:53317 e risponde agli annunci di altri dispositivi.
 #ifndef _LOCALSEND_MULTICAST_ANNOUNCER_H

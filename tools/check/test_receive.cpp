@@ -228,6 +228,41 @@ TestDownloadAccess()
 
 
 static void
+TestUploadStatus()
+{
+	std::printf("UploadStatus / Sha256Equal (protocollo v2.2)...\n");
+	IncomingPrepareUpload req = ParsePrepareUploadRequest(MakeRequestBody());
+	ReceiveSession s(Counter());
+	PrepareOutcome out = s.Prepare(req, nullptr, "10.0.0.5");
+	const std::string& tok1 = out.result.fileTokens["file-1"];
+
+	CHECK(s.UploadStatus("T2", "file-1", tok1, "10.0.0.5") == 0);
+	CHECK(s.UploadStatus("", "file-1", tok1) == 400);   // parametri mancanti
+	CHECK(s.UploadStatus("T2", "", tok1) == 400);
+	CHECK(s.UploadStatus("T2", "file-1", "") == 400);
+	CHECK(s.UploadStatus("ALTRA", "file-1", tok1) == 409); // altra sessione
+	CHECK(s.UploadStatus("T2", "file-1", "bad") == 403);   // token errato
+	CHECK(s.UploadStatus("T2", "file-1", tok1, "10.0.0.9") == 403); // IP
+
+	// Nessuna sessione attiva: un sessionId qualsiasi e' invalido, non 409.
+	ReceiveSession idle(Counter());
+	CHECK(idle.UploadStatus("T2", "file-1", "x") == 403);
+
+	const std::string h =
+		"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+	std::string upper = h;
+	for (char& c : upper) {
+		if (c >= 'a' && c <= 'z')
+			c -= 32;
+	}
+	CHECK(Sha256Equal(h, h));
+	CHECK(Sha256Equal(upper, h));          // dichiarato in maiuscolo
+	CHECK(!Sha256Equal(h.substr(1), h));   // lunghezza diversa
+	CHECK(!Sha256Equal(std::string(64, '0'), h));
+}
+
+
+static void
 TestQueryParsing()
 {
 	std::printf("ParseQuery / UrlDecode...\n");
@@ -259,6 +294,7 @@ main()
 	TestSessionNothingAccepted();
 	TestSessionIpBinding();
 	TestDownloadAccess();
+	TestUploadStatus();
 	TestQueryParsing();
 
 	if (gFailures == 0) {

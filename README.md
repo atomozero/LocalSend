@@ -71,7 +71,7 @@ The **circle** is your set of favorite devices (★). Two ways to share with it:
   (Settings → Board) to sync new board files automatically — already-downloaded
   files are remembered and never fetched twice.
 
-The board is served on port 53318 with the standard LocalSend v2.1 download API,
+The board is served on port 53318 with the standard LocalSend v2.2 download API,
 so official LocalSend clients (and browsers, via the share link) can also browse
 and download it.
 
@@ -178,7 +178,7 @@ on the new location so Tracker can restore the desktop replicant after a reboot.
 
 ## Protocol conformance
 
-Implements the LocalSend **v2.1** protocol and interoperates with the official
+Implements the LocalSend **v2.2** protocol and interoperates with the official
 clients. Discovery uses multicast (`224.0.0.167:53317`) with the HTTP `/register`
 two-way fallback; transfers use HTTPS with a self-signed certificate whose SHA-256
 is the device fingerprint. Peers stay visible over HTTP when multicast is missing,
@@ -197,11 +197,12 @@ Security and robustness details:
   `prepare-upload`; a valid token replayed from another address is rejected with
   `403`.
 * **Integrity**: when the metadata carries an `sha256`, the received bytes are
-  hashed and compared before anything touches disk; a mismatch is rejected and
-  discarded.
+  hashed and compared before anything touches disk; a mismatch is discarded and
+  answered with `422` (protocol v2.2).
 * **Status codes**: `prepare-upload` returns `200`/`204`/`400`/`401`/`403`/`409`/
-  `429`, and `upload` returns `400` for missing parameters (vs. `403` for an
-  invalid token). A generous rate limit answers `429 Too Many Requests` to floods.
+  `429`, and `upload` returns `400` for missing parameters, `409` while another
+  session is in progress, `403` for an invalid token and `422` on a checksum
+  mismatch. A generous rate limit answers `429 Too Many Requests` to floods.
 
 The download API is centered on the Haiku shared board: its session id is stable
 (`board`), so a client that resends `?sessionId=` after a refresh resumes the same
@@ -213,7 +214,7 @@ Run the protocol-level unit tests with `make check`.
 ## License
 
 MIT — see [LICENSE](LICENSE). Copyright © 2026 atomozero. Not affiliated with the
-LocalSend project; interoperates with it via the published v2.1 protocol.
+LocalSend project; interoperates with it via the published v2.2 protocol.
 
 ## Be careful
 > **Developer's Note**: This software may contain traces of peanuts and LLM. It

@@ -64,6 +64,19 @@ ReceiveSession::ValidateUpload(const std::string& sessionId,
 }
 
 
+int
+ReceiveSession::UploadStatus(const std::string& sessionId,
+	const std::string& fileId, const std::string& token,
+	const std::string& senderHost) const
+{
+	if (sessionId.empty() || fileId.empty() || token.empty())
+		return 400;
+	if (fActive && sessionId != fSessionId)
+		return 409;
+	return ValidateUpload(sessionId, fileId, token, senderHost) ? 0 : 403;
+}
+
+
 bool
 ReceiveSession::MarkReceived(const std::string& fileId)
 {
@@ -113,6 +126,22 @@ ReceiveSession::File(const std::string& fileId) const
 {
 	auto it = fEntries.find(fileId);
 	return it == fEntries.end() ? nullptr : &it->second.meta;
+}
+
+
+bool
+Sha256Equal(const std::string& declared, const std::string& actualHex)
+{
+	if (declared.size() != actualHex.size())
+		return false;
+	for (size_t i = 0; i < declared.size(); ++i) {
+		char c = declared[i];
+		if (c >= 'A' && c <= 'Z')
+			c += 32;
+		if (c != actualHex[i])
+			return false;
+	}
+	return true;
 }
 
 } // namespace LocalSend

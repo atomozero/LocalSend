@@ -16,7 +16,7 @@ namespace LocalSend {
 // L'oggetto "info" del prepare-upload (identita' del device).
 struct DeviceInfo {
 	std::string alias = "Haiku Box";
-	std::string version = "2.1";
+	std::string version = kProtocolVersion;
 	std::string deviceModel = "Haiku";
 	std::string deviceType = "desktop"; // fallback per valori sconosciuti
 	// Estensione Haiku: identifica la nostra app (kAppId). In uscita e'
